@@ -1,0 +1,1 @@
+"""Astra desktop assistant package."""
