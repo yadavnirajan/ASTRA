@@ -2,6 +2,7 @@ $(document).ready(function () {
     var chatHistory = $("#ChatHistory");
     var chatbox = $("#chatbox");
     var sendButton = $("#SendBtn");
+    var stopButton = $("#StopBtn");
     var micButton = $("#MicBtn");
     var chatButton = $("#ChatBtn");
     var newChatButton = $("#NewChatBtn");
@@ -11,6 +12,10 @@ $(document).ready(function () {
     var recognition = null;
     var suggestionsPanel = $("#suggestions-panel");
     var pendingVoiceReply = false;
+
+    if (window.speechSynthesis) {
+        window.speechSynthesis.getVoices(); // kick off async voice list loading early
+    }
 
     function startTextAnimation(selector, options) {
         if ($.fn.textillate) {
@@ -140,6 +145,9 @@ $(document).ready(function () {
         streamingMessage = chatHistory.find(".thinking-message").last();
         streamingMessage.find("span").text("");
 
+        sendButton.prop("hidden", true);
+        stopButton.prop("hidden", false);
+
         if (typingCursor) {
             clearInterval(typingCursor);
         }
@@ -182,27 +190,34 @@ $(document).ready(function () {
             typingCursor = null;
         }
 
+        stopButton.prop("hidden", true);
+        sendButton.prop("hidden", !chatbox.val().trim());
+
         if (!streamingMessage) {
             addMessage("Astra", message || "", ok ? "astra-message" : "error-message");
-            return;
+        } else {
+            streamingMessage.removeClass("thinking-message").addClass(ok ? "astra-message" : "error-message");
+            streamingMessage.find("span").text(message || "");
+            streamingMessage = null;
         }
 
-        streamingMessage.removeClass("thinking-message").addClass(ok ? "astra-message" : "error-message");
-        streamingMessage.find("span").text(message || "");
-        streamingMessage = null;
+        if (pendingVoiceReply) {
+            speak(cleanForSpeech(message));
+            pendingVoiceReply = false;
+        }
     }
 
-    if (pendingVoiceReply) {
-        speak(cleanForSpeech(message));
-        pendingVoiceReply = false;
-    }
-
-    function sendCommand(message) {
+    function sendCommand(message, fromVoice) {
         clearSuggestions();
         addMessage("You", message, "user-message");
+        pendingVoiceReply = !!fromVoice;
 
         if (message.toLowerCase() === "clear chat") {
             clearChat();
+            if (pendingVoiceReply) {
+                speak("Chat cleared.");
+                pendingVoiceReply = false;
+            }
             return;
         }
 
@@ -214,6 +229,10 @@ $(document).ready(function () {
             eel.processCommand(message)(handleResponse);
         } else {
             addMessage("Astra", "The Python assistant bridge is not connected.", "error-message");
+            if (pendingVoiceReply) {
+                speak("The Python assistant bridge is not connected.");
+                pendingVoiceReply = false;
+            }
         }
     }
 
@@ -330,10 +349,40 @@ $(document).ready(function () {
         window.speechSynthesis.speak(utterance);
     }
 
+    function whenVoicesReady(callback) {
+        if (!window.speechSynthesis) {
+            return;
+        }
+
+        var voices = window.speechSynthesis.getVoices();
+        if (voices && voices.length) {
+            callback();
+            return;
+        }
+
+        // Chrome loads the voice list asynchronously; on first page load
+        // getVoices() often returns empty, which silently falls back to a
+        // default robotic voice. Wait for the real list before speaking.
+        var settled = false;
+        function onReady() {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            window.speechSynthesis.removeEventListener("voiceschanged", onReady);
+            callback();
+        }
+
+        window.speechSynthesis.addEventListener("voiceschanged", onReady);
+        window.setTimeout(onReady, 1500); // fallback if the event never fires
+    }
+
     function speakIntro() {
-        window.setTimeout(function () {
-            speak("Hello! I am Astra. How may I help you today?");
-        }, 600);
+        whenVoicesReady(function () {
+            window.setTimeout(function () {
+                speak("Hello! I am Astra. How may I help you today?");
+            }, 600);
+        });
     }
 
     function setupSpeechRecognition() {
@@ -352,14 +401,16 @@ $(document).ready(function () {
             showHome();
             chatbox.val(transcript);
             sendButton.prop("hidden", false);
-            sendCommand(transcript);
+            sendCommand(transcript, true);
             chatbox.val("");
             sendButton.prop("hidden", true);
         };
 
         recognition.onerror = function () {
             showHome();
-            addMessage("Astra", "I could not hear clearly. Please try again or type your command.", "error-message");
+            var message = "I could not hear clearly. Please try again or type your command.";
+            addMessage("Astra", message, "error-message");
+            speak(message);
         };
 
         recognition.onend = showHome;
@@ -405,7 +456,9 @@ $(document).ready(function () {
     });
 
     chatbox.on("input", function () {
-        sendButton.prop("hidden", !chatbox.val().trim());
+        if (stopButton.is(":hidden")) {
+            sendButton.prop("hidden", !chatbox.val().trim());
+        }
     });
 
     chatbox.on("keydown", function (event) {
@@ -436,7 +489,17 @@ $(document).ready(function () {
         sendButton.prop("hidden", true);
     });
 
+    stopButton.click(function () {
+        if (window.eel && eel.stopGeneration) {
+            eel.stopGeneration();
+        }
+    });
+
     micButton.click(function () {
+        if (window.speechSynthesis) {
+            window.speechSynthesis.cancel();
+        }
+
         if (window.eel && eel.playAssistantSound) {
             eel.playAssistantSound();
         }
@@ -447,7 +510,9 @@ $(document).ready(function () {
         } else {
             setTimeout(function () {
                 showHome();
-                addMessage("Astra", "Voice recognition is not available in this browser. Type a command instead.", "error-message");
+                var message = "Voice recognition is not available in this browser. Type a command instead.";
+                addMessage("Astra", message, "error-message");
+                speak(message);
             }, 1600);
         }
     });

@@ -26,8 +26,9 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 MAX_HISTORY_ITEMS = 12
 PLACEHOLDER_KEYS = {"", "your_api_key_here", "sk-your-api-key-here"}
+CREATOR_NAME = os.getenv("ASTRA_CREATOR_NAME", "Nirajan Yadav")
 NLU_ENABLED = os.getenv("NLU_ENABLED", "true").strip().lower() not in {"0", "false", "no"}
-NLU_CLASSIFY_TIMEOUT = float(os.getenv("NLU_CLASSIFY_TIMEOUT", "10"))
+NLU_CLASSIFY_TIMEOUT = float(os.getenv("NLU_CLASSIFY_TIMEOUT", "18"))
 NLU_COOLDOWN_SECONDS = float(os.getenv("NLU_COOLDOWN_SECONDS", "20"))
 NLU_CONFIDENCE_THRESHOLD = float(os.getenv("NLU_CONFIDENCE_THRESHOLD", "0.5"))
 # A reasoning/"thinking" chat model (e.g. deepseek-r1) is slow and inconsistent for
@@ -76,6 +77,19 @@ MAC_APPS = {
     "excel": "Microsoft Excel",
     "powerpoint": "Microsoft PowerPoint",
     "system settings": "System Settings",
+    "whatsapp": "WhatsApp",
+    "discord": "Discord",
+    "zoom": "Zoom",
+    "telegram": "Telegram",
+    "viber": "Viber",
+    "messenger": "Messenger",
+    "signal": "Signal",
+    "skype": "Skype",
+    "teams": "Microsoft Teams",
+    "wechat": "WeChat",
+    "notion": "Notion",
+    "figma": "Figma",
+    "vlc": "VLC",
 }
 
 # Shorthand/synonyms users commonly say, mapped to a canonical SITES/MAC_APPS key.
@@ -102,9 +116,48 @@ ALIASES = {
     "google maps": "maps",
     "settings": "system settings",
     "preferences": "system settings",
+    "fb messenger": "messenger",
+    "facebook messenger": "messenger",
+    "ms teams": "teams",
+    "microsoft teams": "teams",
 }
 
 
 def resolve_alias(target):
     normalized = (target or "").strip().lower()
     return ALIASES.get(normalized, normalized)
+
+
+# macOS System Settings deep-link panes (best effort; bundle IDs vary a bit by OS version).
+SETTINGS_PANES = {
+    "wifi": "com.apple.preference.network",
+    "network": "com.apple.preference.network",
+    "bluetooth": "com.apple.preferences.Bluetooth",
+    "sound": "com.apple.preference.sound",
+    "display": "com.apple.preference.displays",
+    "battery": "com.apple.preference.battery",
+    "general": "com.apple.preference.general",
+    "privacy": "com.apple.preference.security",
+    "security": "com.apple.preference.security",
+    "storage": "com.apple.preference.general",
+}
+
+SEARCH_ENGINES = {
+    "google": "https://www.google.com/search?q={query}",
+    "youtube": "https://www.youtube.com/results?search_query={query}",
+    "github": "https://github.com/search?q={query}",
+    "amazon": "https://www.amazon.com/s?k={query}",
+    "bing": "https://www.bing.com/search?q={query}",
+    "duckduckgo": "https://duckduckgo.com/?q={query}",
+}
+
+NOTES_FILE = Path.home() / ".astra" / "notes.txt"
+
+# Extensions that mean "this is a local file", not a domain name, even though it has a dot
+# in it (e.g. "open report.pdf" should not be treated like "open facebook.com").
+FILE_EXTENSIONS = {
+    ".pdf", ".doc", ".docx", ".txt", ".md", ".csv", ".json", ".xlsx", ".xls",
+    ".ppt", ".pptx", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".zip", ".rar",
+    ".py", ".js", ".html", ".css", ".mp3", ".mp4", ".mov", ".log", ".rtf",
+    ".pages", ".key", ".numbers", ".xml", ".yaml", ".yml",
+}

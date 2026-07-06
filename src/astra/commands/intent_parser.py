@@ -1,19 +1,57 @@
+import os
 import re
 
-from ..config.settings import MAC_APPS, SITES, resolve_alias
+from ..config.settings import FILE_EXTENSIONS, MAC_APPS, SITES, resolve_alias
 
 
 class IntentParser:
     def __init__(self):
         self.greeting_terms = {"hi", "hello", "hey", "hey there", "good morning", "good afternoon", "good evening"}
         self.help_terms = {"help", "what can you do", "commands"}
+        self.creator_terms = {
+            "who built you", "who made you", "who created you", "who is your creator",
+            "who developed you", "who programmed you", "who is your developer",
+            "who is your maker", "who built astra", "who made astra", "who created astra",
+            "who developed astra",
+        }
+        self.identity_terms = {
+            "who are you", "what are you", "tell me about yourself", "what is your name",
+            "who is astra", "introduce yourself", "what's your name",
+        }
         self.status_terms = {"ai status", "status", "assistant status"}
         self.clear_terms = {"clear chat", "clear conversation", "new chat"}
         self.system_terms = {"system", "system info", "about computer", "computer info"}
-        self.reminder_terms = ["set reminder", "create reminder", "remind me"]
+        self.reminder_terms = ["set reminder", "create reminder", "remind me", "set a reminder"]
+        self.reminder_list_terms = {"list reminders", "show my reminders", "show reminders", "what are my reminders", "my reminders", "list my reminders"}
+        self.reminder_cancel_prefixes = (
+            "cancel reminder for ", "cancel reminder about ", "cancel reminder ",
+            "cancel the reminder for ", "cancel the reminder about ", "cancel the reminder ",
+            "delete reminder for ", "delete reminder about ", "delete reminder ",
+            "remove reminder for ", "remove reminder about ", "remove reminder ",
+        )
+        self.reminder_trigger_pattern = re.compile(
+            r"(?:remind me(?:\s+to|\s+that)?|set\s+(?:a\s+)?reminder(?:\s+to|\s+for|\s+that)?|"
+            r"create\s+(?:a\s+)?reminder(?:\s+to|\s+for|\s+that)?)\s+(.+)$",
+            re.IGNORECASE,
+        )
+        self.screenshot_terms = {"take a screenshot", "screenshot", "capture screen", "capture the screen", "take screenshot"}
+        self.lock_terms = {"lock screen", "lock the screen", "lock my screen", "lock computer", "lock the computer", "lock my computer"}
+        self.sleep_display_terms = {"sleep display", "turn off the display", "turn off display", "sleep the display", "put display to sleep"}
+        self.restart_terms = {"restart", "restart computer", "restart the computer", "reboot", "reboot computer", "reboot the computer"}
+        self.shutdown_terms = {"shut down", "shutdown", "shut down computer", "shut down the computer", "power off", "turn off computer", "turn off the computer"}
+        self.logout_terms = {"log out", "logout", "log me out", "sign out"}
+        self.empty_trash_terms = {"empty trash", "empty the trash", "empty my trash"}
+        self.note_list_terms = {"list notes", "show notes", "read my notes", "show my notes", "what are my notes", "read notes"}
+        self.note_clear_terms = {"clear notes", "delete notes", "clear my notes", "delete all notes", "erase my notes"}
+        self.copy_reply_terms = {"copy that", "copy last reply", "copy your last reply", "copy the last message", "copy last answer"}
+        self.note_prefixes = (
+            "take a note that ", "take a note ", "add a note that ", "add note ",
+            "make a note that ", "make a note ", "note that ", "note ", "remember that ",
+        )
 
     def parse(self, text):
-        normalized = (text or "").strip().lower()
+        original = (text or "").strip()
+        normalized = original.lower()
         if not normalized:
             return {"intent": "empty", "text": text}
 
@@ -22,6 +60,13 @@ class IntentParser:
 
         if normalized in self.status_terms:
             return {"intent": "status", "text": text}
+
+        # strip trailing punctuation like " ?" / "!" for question-style exact matches
+        no_trailing_punct = re.sub(r"[\s?!.]+$", "", normalized)
+        if no_trailing_punct in self.creator_terms:
+            return {"intent": "creator", "text": text}
+        if no_trailing_punct in self.identity_terms:
+            return {"intent": "identity", "text": text}
 
         words = normalized.rstrip("!.?").split()
         first_word = words[0].rstrip(",") if words else ""
@@ -36,9 +81,117 @@ class IntentParser:
         if normalized in self.system_terms:
             return {"intent": "system", "text": text}
 
+        if normalized in self.reminder_list_terms:
+            return {"intent": "reminder_list", "text": text}
+
+        for prefix in self.reminder_cancel_prefixes:
+            if normalized.startswith(prefix):
+                query = original[len(prefix):].strip()
+                return {"intent": "reminder_cancel", "target": query, "text": text}
+
         if any(term in normalized for term in self.reminder_terms):
-            reminder_target = self._extract_reminder_target(normalized)
-            return {"intent": "reminder", "target": reminder_target, "text": text}
+            match = self.reminder_trigger_pattern.search(original)
+            reminder_text = match.group(1).strip() if match else original
+            return {"intent": "reminder", "reminder_text": reminder_text, "reminder_time": None, "text": text}
+
+        if normalized in self.screenshot_terms:
+            return {"intent": "screenshot", "text": text}
+
+        if normalized in self.lock_terms:
+            return {"intent": "lock_screen", "text": text}
+
+        if normalized in self.sleep_display_terms:
+            return {"intent": "sleep_display", "text": text}
+
+        if normalized in self.restart_terms:
+            return {"intent": "power_action", "target": "restart", "text": text}
+
+        if normalized in self.shutdown_terms:
+            return {"intent": "power_action", "target": "shut down", "text": text}
+
+        if normalized in self.logout_terms:
+            return {"intent": "power_action", "target": "log out", "text": text}
+
+        if normalized in self.empty_trash_terms:
+            return {"intent": "empty_trash", "text": text}
+
+        if normalized in self.note_list_terms:
+            return {"intent": "note_list", "text": text}
+
+        if normalized in self.note_clear_terms:
+            return {"intent": "note_clear", "text": text}
+
+        if normalized in self.copy_reply_terms:
+            return {"intent": "copy_last_reply", "text": text}
+
+        volume_match = re.match(r"^(?:set )?volume (?:to )?(\d{1,3})\s*%?$", normalized)
+        if volume_match:
+            return {"intent": "volume", "target": volume_match.group(1), "text": text}
+        volume_phrases = {
+            "mute": "mute", "mute volume": "mute", "mute the volume": "mute",
+            "unmute": "unmute", "unmute volume": "unmute", "unmute the volume": "unmute",
+            "volume up": "up", "turn up the volume": "up", "increase volume": "up",
+            "increase the volume": "up", "turn the volume up": "up",
+            "volume down": "down", "turn down the volume": "down", "decrease volume": "down",
+            "decrease the volume": "down", "turn the volume down": "down", "lower the volume": "down",
+        }
+        if normalized in volume_phrases:
+            return {"intent": "volume", "target": volume_phrases[normalized], "text": text}
+
+        for prefix in self.note_prefixes:
+            if normalized.startswith(prefix):
+                note_text = original[len(prefix):].strip()
+                return {"intent": "note_add", "target": note_text, "text": text}
+
+        if normalized.startswith("quit ") or normalized.startswith("close "):
+            prefix_len = len("quit ") if normalized.startswith("quit ") else len("close ")
+            target = normalized[prefix_len:].strip()
+            target = re.sub(r'^(my|the)\s+', '', target)
+            target = resolve_alias(target)
+            return {"intent": "quit_app", "target": target, "text": text}
+
+        pane_match = re.match(
+            r"^open (?:my |the )?(wifi|bluetooth|sound|display|network|battery|privacy|security|general|storage)\s*(settings|preferences)?$",
+            normalized,
+        )
+        if pane_match:
+            return {"intent": "open_settings_pane", "target": pane_match.group(1), "text": text}
+        if normalized in {
+            "open settings", "open my settings", "open the settings",
+            "open system settings", "open my system settings",
+            "open system preferences", "open my system preferences", "open preferences",
+        }:
+            return {"intent": "open_settings_pane", "target": "general", "text": text}
+
+        search_match = re.match(r"^search(?: (google|youtube|amazon|github|bing|duckduckgo))? for (.+)$", original, re.IGNORECASE)
+        if search_match:
+            engine = (search_match.group(1) or "google").lower()
+            return {"intent": "web_search", "target": search_match.group(2).strip(), "engine": engine, "text": text}
+        lookup_match = re.match(r"^(?:look up|google) (.+)$", original, re.IGNORECASE)
+        if lookup_match:
+            return {"intent": "web_search", "target": lookup_match.group(1).strip(), "engine": "google", "text": text}
+
+        summarize_match = re.match(
+            r"^(?:summarize|summarise|give me a summary of|summary of)\s+"
+            r"(?:the\s+file\s+|the\s+document\s+|file\s+|document\s+)?(.+)$",
+            original,
+            re.IGNORECASE,
+        )
+        if summarize_match:
+            return {"intent": "summarize_file", "target": summarize_match.group(1).strip(), "text": text}
+
+        list_folder_match = re.match(
+            r"^(?:list|show)\s+(?:the\s+)?(?:files|contents)\s+(?:in|of)\s+(?:my\s+|the\s+)?(.+?)(?:\s+folder)?$",
+            normalized,
+        )
+        if list_folder_match:
+            return {"intent": "list_folder", "target": list_folder_match.group(1).strip(), "text": text}
+        whats_in_match = re.match(r"^what'?s?\s+in\s+(?:my\s+|the\s+)?(.+?)(?:\s+folder)?$", normalized)
+        if whats_in_match:
+            return {"intent": "list_folder", "target": whats_in_match.group(1).strip(), "text": text}
+        browse_match = re.match(r"^browse\s+(?:folder\s+|my\s+|the\s+)*(.+)$", normalized)
+        if browse_match:
+            return {"intent": "list_folder", "target": browse_match.group(1).strip(), "text": text}
 
         # File and folder opening / reveal phrases
         file_prefixes = (
@@ -65,12 +218,17 @@ class IntentParser:
                 target = re.sub(r'^(my|the|site|website|page)\s+', '', target)
                 # expand shorthand/synonyms (e.g. "insta" -> "instagram")
                 target = resolve_alias(target)
+                # macOS app keys take priority over websites when both exist (e.g.
+                # "whatsapp"/"spotify" have both a native app and a web version installed
+                # users almost always mean the app they already have installed)
+                if target in MAC_APPS:
+                    return {"intent": "open_app", "target": target, "text": text}
                 # direct site keys configured in SITES
                 if target in SITES:
                     return {"intent": "open_site", "target": target, "text": text}
-                # macOS app keys
-                if target in MAC_APPS:
-                    return {"intent": "open_app", "target": target, "text": text}
+                # a local file/document (e.g. "report.pdf"), not a domain name
+                if os.path.splitext(target)[1].lower() in FILE_EXTENSIONS:
+                    return {"intent": "open_file", "target": target, "text": text}
                 # raw URLs or hostnames (example: facebook.com or www.facebook.com)
                 if target.startswith("http://") or target.startswith("https://") or "." in target:
                     return {"intent": "open_site", "target": target, "text": text}
@@ -89,9 +247,3 @@ class IntentParser:
                 return {"intent": "switch_provider", "target": target, "text": text}
 
         return {"intent": "chat", "text": text}
-
-    def _extract_reminder_target(self, text):
-        match = re.search(r"for\s+(.+)$", text)
-        if match:
-            return match.group(1).strip()
-        return ""

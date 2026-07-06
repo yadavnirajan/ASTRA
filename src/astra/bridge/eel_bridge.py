@@ -50,3 +50,8 @@ def getCurrentAiModel():
 @eel.expose
 def processCommandStream(command):
     handler.process_command_stream(command)
+
+
+@eel.expose
+def stopGeneration():
+    return handler.stop_generation()

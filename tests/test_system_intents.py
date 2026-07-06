@@ -42,6 +42,21 @@ class SystemIntentTests(unittest.TestCase):
                 self.assertEqual(result["intent"], "open_folder")
                 self.assertTrue("src" in result.get("target", ""))
 
+    def test_bare_open_with_file_extension_is_open_file_not_open_site(self):
+        # A filename like "report.pdf" contains a dot, but must not be treated like a
+        # domain name ("open facebook.com") — regression test for a bug where opening a
+        # file listed by `list files in <folder>` tried to browse to it as a URL instead.
+        variants = ["open report.pdf", "open notes.txt", "open quarterly_report.docx"]
+        for v in variants:
+            with self.subTest(variant=v):
+                result = self.parser.parse(v)
+                self.assertEqual(result["intent"], "open_file")
+
+    def test_bare_open_with_domain_still_opens_site(self):
+        result = self.parser.parse("open facebook.com")
+        self.assertEqual(result["intent"], "open_site")
+        self.assertEqual(result["target"], "facebook.com")
+
 
 if __name__ == "__main__":
     unittest.main()

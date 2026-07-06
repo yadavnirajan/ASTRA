@@ -2,172 +2,236 @@ import datetime as dt
 
 import eel
 
+from ..config.settings import CREATOR_NAME
 from ..services.ai_service import AIService
-from ..services.system_service import get_system_info, open_app, open_site, open_file, open_folder, reveal_in_finder
+from ..services.document_service import list_folder, summarize_file
+from ..services.notes_service import add_note, clear_notes, list_notes
+from ..services.reminder_service import add_reminder, cancel_reminder, list_reminders
+from ..services.system_control import (
+    copy_to_clipboard,
+    empty_trash,
+    handle_volume,
+    lock_screen,
+    open_settings_pane,
+    power_action,
+    quit_app,
+    sleep_display,
+    take_screenshot,
+)
+from ..services.system_service import get_system_info, open_app, open_site, open_file, open_folder, reveal_in_finder, web_search
 from .intent_engine import IntentEngine
 
 
 class CommandHandler:
+    # Intents that mutate/destroy state and must be confirmed before running for real.
+    CONFIRMATION_INTENTS = {"power_action", "empty_trash", "note_clear"}
+    CONFIRMATION_DESCRIPTIONS = {
+        "power_action": {
+            "restart": "restart this computer",
+            "shut down": "shut down this computer",
+            "log out": "log you out",
+        },
+        "empty_trash": "empty the Trash",
+        "note_clear": "delete all of your saved notes",
+    }
+    YES_WORDS = {"yes", "y", "yeah", "yep", "confirm", "do it", "go ahead", "sure", "ok", "okay"}
+    NO_WORDS = {"no", "n", "nope", "cancel", "never mind", "nevermind", "stop"}
+
     def __init__(self):
         self.ai_service = AIService()
         self.intent_parser = IntentEngine(self.ai_service)
+        self.pending_confirmation = None
+        self.last_message = None
 
     def _reply(self, message, action=None, ok=True, **kwargs):
         payload = {"ok": ok, "message": message, "action": action}
         payload.update(kwargs)
         return payload
 
-    def _emit_stream_response(self, response):
+    def _emit_stream_response(self, response, intent):
+        if intent != "copy_last_reply":
+            self.last_message = response.get("message")
         eel.finalizeStreamingReply(response["message"], response.get("ok", True))
         if response.get("action") == "search_results":
             eel.showPathSuggestions(response.get("suggestions", []))
 
+    def _is_confirmation_word(self, text, words):
+        if text in words:
+            return True
+        first_word = text.split()[0] if text.split() else ""
+        return first_word in words
+
+    def _resolve_pending_confirmation(self, text):
+        pending = self.pending_confirmation
+        self.pending_confirmation = None
+        if self._is_confirmation_word(text, self.YES_WORDS):
+            return self._execute_confirmed(pending)
+        if self._is_confirmation_word(text, self.NO_WORDS):
+            return self._reply("Okay, cancelled.")
+        return None
+
+    def _request_confirmation(self, intent, target):
+        description = self.CONFIRMATION_DESCRIPTIONS[intent]
+        if isinstance(description, dict):
+            description = description.get(target, f"{target} this computer")
+        self.pending_confirmation = {"intent": intent, "target": target}
+        return self._reply(
+            f"Are you sure you want to {description}? Say yes to confirm or no to cancel.",
+            action="confirm_pending",
+        )
+
+    def _execute_confirmed(self, pending):
+        intent = pending["intent"]
+        target = pending.get("target")
+        if intent == "power_action":
+            return power_action(target)
+        if intent == "empty_trash":
+            return empty_trash()
+        if intent == "note_clear":
+            return clear_notes()
+        return self._reply("I do not have anything pending to confirm.", ok=False)
+
+    def _dispatch_intent(self, parsed, now):
+        intent = parsed["intent"]
+
+        if intent == "help":
+            return self._reply(
+                "Try: time, date, system, open youtube, open calculator, volume up, take a "
+                "screenshot, note <text>, remind me to <task> at <time>, show my reminders, "
+                "summarize <file>, list files in <folder>, search google for <query>, "
+                "clear chat, or ask me anything."
+            )
+        if intent == "status":
+            return self.ai_service.get_status()
+        if intent == "creator":
+            return self._reply(f"I was built by {CREATOR_NAME}.")
+        if intent == "identity":
+            return self._reply(
+                f"I am Astra, a desktop voice assistant for task automation and productivity, built by {CREATOR_NAME}."
+            )
+        if intent == "switch_provider":
+            return self.ai_service.set_provider(parsed["target"])
+        if intent == "greeting":
+            return self._reply("Hello. I am ready.")
+        if intent == "time":
+            return self._reply(f"The time is {now.strftime('%I:%M %p')}.")
+        if intent == "date":
+            return self._reply(f"Today is {now.strftime('%A, %B %d, %Y')}.")
+        if intent == "system":
+            return get_system_info()
+        if intent == "open_site":
+            return open_site(parsed["target"])
+        if intent == "open_app":
+            return open_app(parsed["target"])
+        if intent == "open_file":
+            return open_file(parsed.get("target"))
+        if intent == "open_folder":
+            return open_folder(parsed.get("target"))
+        if intent == "reveal_in_finder":
+            return reveal_in_finder(parsed.get("target"))
+        if intent == "clear_chat":
+            return self.clear_conversation()
+        if intent == "reminder":
+            return add_reminder(parsed.get("reminder_text"), parsed.get("reminder_time"))
+        if intent == "reminder_list":
+            return list_reminders()
+        if intent == "reminder_cancel":
+            return cancel_reminder(parsed.get("target"))
+        if intent == "unknown_open":
+            # Not a known site/app alias — try resolving it against every app actually
+            # installed on this Mac before giving up.
+            return open_app(parsed.get("target"))
+        if intent == "volume":
+            return handle_volume(parsed.get("target"))
+        if intent == "screenshot":
+            return take_screenshot()
+        if intent == "lock_screen":
+            return lock_screen()
+        if intent == "sleep_display":
+            return sleep_display()
+        if intent == "quit_app":
+            return quit_app(parsed.get("target"))
+        if intent == "open_settings_pane":
+            return open_settings_pane(parsed.get("target"))
+        if intent == "note_add":
+            return add_note(parsed.get("target"))
+        if intent == "note_list":
+            return list_notes()
+        if intent == "copy_last_reply":
+            return copy_to_clipboard(self.last_message)
+        if intent == "web_search":
+            return web_search(parsed.get("target"), parsed.get("engine"))
+        if intent == "summarize_file":
+            return summarize_file(parsed.get("target"), self.ai_service)
+        if intent == "list_folder":
+            return list_folder(parsed.get("target"))
+        if intent in self.CONFIRMATION_INTENTS:
+            return self._request_confirmation(intent, parsed.get("target"))
+
+        return None
+
+    def stop_generation(self):
+        self.ai_service.cancel()
+        return self._reply("Stopping.", action="generation_stopped")
+
     def process_command(self, command):
-        text = (command or "").strip().lower()
         original_text = (command or "").strip()
+        text = original_text.lower()
         now = dt.datetime.now()
-        parsed = self.intent_parser.parse(original_text)
+        self.ai_service.reset_cancel()
 
         if not text:
             return self._reply("Type a command and I will try to help.", ok=False)
 
-        if parsed["intent"] == "help":
-            return self._reply(
-                "Try: time, date, system, open youtube, open google, open calculator, open notes, clear chat, or ask me any question."
-            )
+        if self.pending_confirmation is not None:
+            resolved = self._resolve_pending_confirmation(text)
+            if resolved is not None:
+                self.last_message = resolved.get("message")
+                return resolved
 
-        if parsed["intent"] == "status":
-            return self.ai_service.get_status()
+        parsed = self.intent_parser.parse(original_text)
+        response = self._dispatch_intent(parsed, now)
+        if response is None:
+            response = self.ai_service.ask(original_text)
 
-        if parsed["intent"] == "switch_provider":
-            return self.ai_service.set_provider(parsed["target"])
+        if parsed["intent"] != "copy_last_reply":
+            self.last_message = response.get("message")
 
-        if parsed["intent"] == "greeting":
-            return self._reply("Hello. I am ready.")
-
-        if parsed["intent"] == "time":
-            return self._reply(f"The time is {now.strftime('%I:%M %p')}.")
-
-        if parsed["intent"] == "date":
-            return self._reply(f"Today is {now.strftime('%A, %B %d, %Y')}.")
-
-        if parsed["intent"] == "system":
-            return get_system_info()
-
-        if parsed["intent"] == "open_site":
-            return open_site(parsed["target"])
-
-        if parsed["intent"] == "open_app":
-            return open_app(parsed["target"])
-
-        if parsed["intent"] == "open_file":
-            return open_file(parsed.get("target"))
-
-        if parsed["intent"] == "open_folder":
-            return open_folder(parsed.get("target"))
-
-        if parsed["intent"] == "reveal_in_finder":
-            return reveal_in_finder(parsed.get("target"))
-
-        if parsed["intent"] == "clear_chat":
-            return self.clear_conversation()
-
-        if parsed["intent"] == "reminder":
-            return self._reply("Reminder scheduling is planned for the next milestone. I will add it soon.", action="reminder")
-
-        if parsed["intent"] == "unknown_open":
-            return self._reply("I do not know how to open that yet. Try open youtube or open calculator.", ok=False)
-
-        return self.ai_service.ask(original_text)
+        return response
 
     def clear_conversation(self):
         self.ai_service.clear_history()
         return self._reply("Conversation memory cleared.", action="clear_conversation")
 
     def process_command_stream(self, command):
-        text = (command or "").strip().lower()
         original_text = (command or "").strip()
-        parsed = self.intent_parser.parse(original_text)
+        text = original_text.lower()
+        now = dt.datetime.now()
+        self.ai_service.reset_cancel()
 
         if not text:
             eel.finalizeStreamingReply("Type a command and I will try to help.", False)
             return
 
-        if parsed["intent"] == "help":
-            eel.finalizeStreamingReply("Try: time, date, system, open youtube, open google, open calculator, open notes, clear chat, or ask me any question.", True)
-            return
+        if self.pending_confirmation is not None:
+            resolved = self._resolve_pending_confirmation(text)
+            if resolved is not None:
+                self._emit_stream_response(resolved, "confirmation")
+                return
 
-        if parsed["intent"] == "status":
-            response = self.ai_service.get_status()
-            eel.finalizeStreamingReply(response["message"], response.get("ok", True))
-            return
+        parsed = self.intent_parser.parse(original_text)
+        response = self._dispatch_intent(parsed, now)
 
-        if parsed["intent"] == "switch_provider":
-            response = self.ai_service.set_provider(parsed["target"])
-            eel.finalizeStreamingReply(response["message"], response.get("ok", True))
-            return
-
-        if parsed["intent"] == "greeting":
-            eel.finalizeStreamingReply("Hello. I am ready.", True)
-            return
-
-        if parsed["intent"] == "time":
-            eel.finalizeStreamingReply(f"The time is {dt.datetime.now().strftime('%I:%M %p')}.", True)
-            return
-
-        if parsed["intent"] == "date":
-            eel.finalizeStreamingReply(f"Today is {dt.datetime.now().strftime('%A, %B %d, %Y')}.", True)
-            return
-
-        if parsed["intent"] == "system":
-            response = get_system_info()
-            eel.finalizeStreamingReply(response["message"], response.get("ok", True))
-            return
-
-        if parsed["intent"] == "open_site":
-            response = open_site(parsed["target"])
-            eel.finalizeStreamingReply(response["message"], response.get("ok", True))
-            return
-
-        if parsed["intent"] == "open_app":
-            response = open_app(parsed["target"])
-            eel.finalizeStreamingReply(response["message"], response.get("ok", True))
-            return
-
-        if parsed["intent"] == "open_file":
-            response = open_file(parsed.get("target"))
-            self._emit_stream_response(response)
-            return
-
-        if parsed["intent"] == "open_folder":
-            response = open_folder(parsed.get("target"))
-            self._emit_stream_response(response)
-            return
-
-        if parsed["intent"] == "reveal_in_finder":
-            response = reveal_in_finder(parsed.get("target"))
-            self._emit_stream_response(response)
-            return
-
-        if parsed["intent"] == "clear_chat":
-            response = self.clear_conversation()
-            eel.finalizeStreamingReply(response["message"], response.get("ok", True))
-            return
-
-        if parsed["intent"] == "reminder":
-            eel.finalizeStreamingReply("Reminder scheduling is planned for the next milestone. I will add it soon.", True)
-            return
-
-        if parsed["intent"] == "unknown_open":
-            eel.finalizeStreamingReply("I do not know how to open that yet. Try open youtube or open calculator.", False)
+        if response is not None:
+            self._emit_stream_response(response, parsed["intent"])
             return
 
         if self.ai_service.get_provider() == "ollama":
             response = self.ai_service.ask_stream(original_text, lambda chunk: eel.updateStreamingReply(chunk))
-            eel.finalizeStreamingReply(response["message"], response.get("ok", True))
-            return
+        else:
+            response = self.ai_service.ask(original_text)
 
-        response = self.ai_service.ask(original_text)
+        self.last_message = response.get("message")
         eel.finalizeStreamingReply(response["message"], response.get("ok", True))
 
     def get_status(self):

@@ -57,6 +57,25 @@ class IntentEngineTests(unittest.TestCase):
         self.assertEqual(result["intent"], "open_site")
         self.assertEqual(result["target"], "instagram")
 
+    def test_nlu_prefers_installed_app_even_when_classified_as_site(self):
+        # Regression test: the classifier guessed open_site for "whatsapp", but since
+        # whatsapp is also a MAC_APPS entry (native app installed), that should win.
+        with patch.object(
+            self.engine.nlu,
+            "classify",
+            return_value={
+                "intent": "open_site",
+                "target": "whatsapp",
+                "reminder_text": None,
+                "reminder_time": None,
+                "confidence": 0.9,
+            },
+        ):
+            result = self.engine.parse("can you open whatsapp for me")
+
+        self.assertEqual(result["intent"], "open_app")
+        self.assertEqual(result["target"], "whatsapp")
+
     def test_unresolvable_target_becomes_unknown_open(self):
         with patch.object(
             self.engine.nlu,
@@ -79,7 +98,7 @@ class IntentEngineTests(unittest.TestCase):
 
         self.assertEqual(result["intent"], "chat")
 
-    def test_reminder_combines_text_and_time(self):
+    def test_reminder_carries_separate_text_and_time_fields(self):
         with patch.object(
             self.engine.nlu,
             "classify",
@@ -94,7 +113,16 @@ class IntentEngineTests(unittest.TestCase):
             result = self.engine.parse("don't let me forget to call mom tomorrow at 5")
 
         self.assertEqual(result["intent"], "reminder")
-        self.assertEqual(result["target"], "call mom (5pm tomorrow)")
+        self.assertEqual(result["reminder_text"], "call mom")
+        self.assertEqual(result["reminder_time"], "5pm tomorrow")
+
+    def test_reminder_from_deterministic_regex_skips_llm_when_classify_fails(self):
+        with patch.object(self.engine.nlu, "classify", return_value=None):
+            result = self.engine.parse("remind me to call mom at 5pm")
+
+        self.assertEqual(result["intent"], "reminder")
+        self.assertEqual(result["reminder_text"], "call mom at 5pm")
+        self.assertIsNone(result["reminder_time"])
 
 
 if __name__ == "__main__":

@@ -64,8 +64,94 @@ Astra parses commands in two layers:
 
 If your `OLLAMA_MODEL` is a "thinking"/reasoning model (e.g. `deepseek-r1`), it will be
 slow and less consistent for structured classification. Set `OLLAMA_NLU_MODEL` in your
-`.env` to a smaller, non-reasoning model to keep classification fast (~2-3s) — chat can
-still use your preferred model.
+`.env` to a smaller, non-reasoning model to keep classification fast — chat can still use
+your preferred model. Classification latency scales with your hardware and prompt size;
+on modest local hardware, expect a few seconds for natural-language commands that aren't
+covered by the instant regex fast path (`NLU_CLASSIFY_TIMEOUT` defaults to 18s to absorb this).
+
+## System control and productivity actions
+
+Astra can control macOS directly and manage lightweight productivity data, on top of
+opening sites/apps/files:
+
+- **Volume**: `volume up`, `volume down`, `mute`, `unmute`, `set volume to 40`
+- **Screen/display**: `take a screenshot` (saved to Desktop, revealed in Finder), `lock the
+  screen`, `sleep display`
+- **Power actions** (destructive — always confirmed first): `restart`, `shut down`, `log out`
+- **Apps**: `quit <app>` / `close <app>`, `open wifi settings` (and bluetooth/sound/display/
+  battery/general panes)
+- **Trash** (destructive — confirmed first): `empty the trash`
+- **Notes**: `note <text>` / `take a note that <text>`, `show my notes`, `clear notes`
+  (destructive — confirmed first). Stored at `~/.astra/notes.txt`.
+- **Clipboard**: `copy that` copies Astra's last reply
+- **Web search**: `search google for <query>`, `search youtube for <query>`, `look up <query>`
+
+Destructive actions (restart/shutdown/log out, emptying the Trash, clearing notes) always
+ask "Are you sure? Say yes to confirm or no to cancel." before running — Astra never acts
+on these without an explicit confirmation, whether typed or spoken.
+
+### Opening any installed app
+
+`open <app>` and `quit <app>` aren't limited to a hardcoded list. A small set of common apps
+with tricky official names (e.g. `code` → Visual Studio Code, `chrome` → Google Chrome) are
+mapped directly in [settings.py](src/astra/config/settings.py) for speed and correct
+capitalization, but anything not in that list falls back to
+[`app_discovery.py`](src/astra/services/app_discovery.py), which scans `/Applications`,
+`/System/Applications`, and `~/Applications` for every `.app` actually installed on your
+Mac and fuzzy-matches your request against the real list — so `open facetime`, `open app
+store`, or any other installed app just works, with typo tolerance (`calculater` →
+Calculator) and "did you mean" suggestions when nothing matches closely enough. The
+match-confidence bar is deliberately picky: unrelated apps that happen to share the same
+letters (e.g. an installed "Codex" vs. a request for "xcode") won't be silently opened —
+they show up as a suggestion instead. When both a native app and a website exist for the
+same name (WhatsApp, Spotify), the installed app always wins.
+
+All of the above work both as exact phrases (instant, no LLM call) and as natural language
+routed through the same NLU fallback described above (e.g. "could you turn the volume up a
+little", "can you quit spotify for me").
+
+## Reminders
+
+Astra parses natural-language due times with [`dateparser`](https://pypi.org/project/dateparser/)
+and persists reminders to `~/.astra/reminders.json`. A background thread (started in
+`astra.main.start()`) checks every 20 seconds and fires a native macOS notification when a
+reminder is due, then reschedules recurring ones (`daily`/`weekly`) or drops one-off ones.
+
+- **Create**: `remind me to call mom at 5pm`, `remind me to submit the report tomorrow at
+  5pm`, `set a reminder to take vitamins every day at 8am`
+- **List**: `show my reminders`
+- **Cancel**: `cancel reminder for call mom`
+
+**Required one-time macOS setup**: the Python interpreter running Astra is its own app
+identity to macOS, separate from Terminal — it needs its own notification permission. The
+first time Astra tries to notify you, macOS creates an entry for it but the toggle may be
+off by default. Go to **System Settings → Notifications**, find the Python entry, and
+enable "Allow Notifications". Without this, reminders are still scheduled and stored
+correctly — they just won't produce a visible banner when due.
+
+## File browsing and document summaries
+
+Astra can list folder contents and summarize documents, reusing the same fuzzy file/folder
+resolution as `open file`/`open folder` (exact match first, then suggestions for close
+matches).
+
+- **Browse**: `list files in downloads`, `what's in my documents folder`, `browse downloads`
+- **Summarize**: `summarize report.pdf`, `summarize the file notes.txt`, `give me a summary
+  of quarterly_report.docx` — reads `.txt`/`.md`/`.csv`/`.json`/`.log`/`.pdf`/`.docx` files
+  (via [`pypdf`](https://pypi.org/project/pypdf/) and
+  [`python-docx`](https://pypi.org/project/python-docx/)) and asks the active AI provider
+  for a concise summary. Long documents are truncated to the first ~12,000 characters, noted
+  in the reply. Summarization uses a one-off AI call that does not pollute your chat history.
+
+## Stopping a response mid-generation
+
+A stop button appears next to the chat input while Astra is generating a reply, and cancels
+the in-flight streaming response when clicked. This required `gevent.monkey.patch_all()`
+(called at the very top of [main.py](main.py), before any other imports) — without it, Eel
+dispatches each exposed call to its own gevent greenlet, but a blocking network call to
+Ollama in one greenlet silently starves every other one, including the "stop" click, until
+the whole response finishes. With monkey-patching applied, the stop click is processed
+concurrently and `AIService.ask_stream` checks a cancel flag between each streamed chunk.
 
 ## Current Features
 
@@ -73,10 +159,17 @@ still use your preferred model.
 - Plays a startup sound
 - Shows an animated assistant orb
 - Handles starter text commands through Python
-- Answers normal questions with an OpenAI model when `OPENAI_API_KEY` is set
+- Answers normal questions with an OpenAI or Ollama model
+- Speaks replies back out loud when the command came from voice input
 - Keeps short conversation history during the current app session
 - Supports browser speech recognition when available
-- Opens common websites and selected macOS apps
+- Opens common websites and selected macOS apps, with shorthand/alias support
+- Controls system volume, screen lock/sleep, and power actions (with confirmation)
+- Takes screenshots, manages quick notes, copies replies to the clipboard, and runs web searches
+- Creates, lists, and cancels reminders with natural-language due times, and fires native
+  macOS notifications when they're due (including recurring daily/weekly reminders)
+- Browses folder contents and summarizes documents (.txt/.md/.csv/.json/.pdf/.docx)
+- Lets you stop a response while it's still generating
 - Includes starter chat history and settings panels
 
 ## Starter Commands
@@ -89,6 +182,8 @@ still use your preferred model.
 - `open google`
 - `open github`
 - `open calculator`
-- `open notes`
+- `volume up` / `mute` / `take a screenshot` / `lock the screen`
+- `note <text>` / `show my notes`
+- `search google for <query>`
 - `clear chat`
 - Any normal question, once AI chat is configured

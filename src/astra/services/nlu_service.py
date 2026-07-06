@@ -33,24 +33,63 @@ KNOWN_INTENTS = {
     "help",
     "status",
     "clear_chat",
+    "volume",
+    "screenshot",
+    "lock_screen",
+    "sleep_display",
+    "power_action",
+    "empty_trash",
+    "quit_app",
+    "open_settings_pane",
+    "note_add",
+    "note_list",
+    "note_clear",
+    "copy_last_reply",
+    "web_search",
+    "reminder_list",
+    "reminder_cancel",
+    "summarize_file",
+    "list_folder",
+    "creator",
+    "identity",
     "chat",
 }
 
 SYSTEM_PROMPT = (
-    "You classify a single user utterance sent to a desktop voice assistant called Astra. "
-    "Respond with ONLY a compact JSON object, no markdown fences, no explanation. "
-    "The JSON must have exactly these keys: "
-    '"intent" (one of: open_site, open_app, open_file, open_folder, reveal_in_finder, '
-    'reminder, system, time, date, greeting, help, status, clear_chat, chat), '
-    '"target" (the site, app, file, or folder name the user means, lowercase, or null), '
-    '"reminder_text" (what to be reminded about, or null), '
-    '"reminder_time" (the time/date phrase as the user said it, or null), '
-    '"confidence" (a number from 0 to 1 for how sure you are). '
-    'Intent meanings that are easy to confuse: "system" is for the user\'s computer/OS/hardware '
-    '("what OS am I running", "check my system info"). "status" is only for questions about '
-    "Astra's own AI chat backend/provider (\"are you using openai or ollama\", \"ai status\"). "
-    'Use "chat" for anything conversational, a question, or that does not clearly match '
-    "another intent. Never invent a target that was not implied by the text."
+    "Classify one utterance for the desktop assistant Astra. Reply with ONLY compact JSON, "
+    "no markdown, no explanation. Keys exactly: intent, target, reminder_text, reminder_time, confidence.\n"
+    "intent: open_site, open_app, open_file, open_folder, reveal_in_finder, reminder, reminder_list, "
+    "reminder_cancel, system, time, date, greeting, help, status, clear_chat, volume, screenshot, "
+    "lock_screen, sleep_display, power_action, empty_trash, quit_app, open_settings_pane, note_add, "
+    "note_list, note_clear, copy_last_reply, web_search, summarize_file, list_folder, creator, "
+    "identity, chat.\n"
+    "target (lowercase, or null): site/app/file/folder name for open_*; 0-100 or up/down/mute/unmute "
+    "for volume; app name for quit_app; pane (wifi/bluetooth/sound/display/battery/general) for "
+    "open_settings_pane; note text for note_add; search phrase for web_search; restart/shut down/"
+    "log out for power_action; which reminder to cancel for reminder_cancel; file name to summarize "
+    "for summarize_file; folder name for list_folder.\n"
+    "reminder_text, reminder_time: only set for intent=reminder (a NEW reminder being created), "
+    "else null. reminder_list is for viewing existing reminders, never set reminder_text/reminder_time "
+    "for it. confidence: 0-1.\n"
+    "system = computer/OS/hardware questions only. status = Astra's own AI provider only, e.g. "
+    '"are you using openai or ollama". power_action = restart/shutdown/logout ONLY, never sleep_display '
+    "or lock_screen. web_search = ONLY when the user explicitly asks to search/google/look something "
+    'up in a browser (e.g. "search google for X", "look up X"). A general-knowledge question Astra '
+    'can just answer directly (e.g. "what is the capital of France") is chat, NOT web_search. '
+    "summarize_file = the user wants the CONTENT/overview/gist of one specific file read and "
+    'summarized (e.g. "summarize report.pdf", "give me an overview of the notes file"). '
+    "list_folder = the user wants to see what files/items EXIST inside a folder/directory "
+    '(e.g. "what\'s in my downloads folder", "list files in Documents"). If the target sounds '
+    "like a single document (has or implies a file extension, or is called \"file\"/\"document\"), "
+    "it is summarize_file, not list_folder. "
+    'creator = the user asks who built/made/created/developed Astra itself (e.g. "who made '
+    'you", "who is your developer", "who built this app"). This is different from status, '
+    "which is about the AI provider/model, not who built the assistant. "
+    'identity = the user asks what/who Astra IS, its name, or purpose (e.g. "who are you", '
+    '"what are you", "tell me about yourself", "what is your name"). identity is NOT the same '
+    'as creator: "who are you" asks about Astra itself, "who made you"/"who built you" asks '
+    "about the developer. Never classify a bare \"who are you\" as creator. "
+    "chat = conversational or anything unmatched. Never invent a target."
 )
 
 _JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)

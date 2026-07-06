@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -22,6 +23,13 @@ class AIService:
     def __init__(self):
         self.conversation_history = []
         self.provider = AI_PROVIDER.lower() if AI_PROVIDER else "ollama"
+        self._cancel_event = threading.Event()
+
+    def reset_cancel(self):
+        self._cancel_event.clear()
+
+    def cancel(self):
+        self._cancel_event.set()
 
     def _reply(self, message, action=None, ok=True):
         return {"ok": ok, "message": message, "action": action}
@@ -99,7 +107,7 @@ class AIService:
             {"role": "user", "content": user_message},
         ]
 
-    def _ask_openai(self, user_message):
+    def _call_openai(self, messages):
         if OpenAI is None:
             return self._reply("Install the OpenAI package first: pip install -r requirements.txt", ok=False)
 
@@ -110,33 +118,23 @@ class AIService:
             )
 
         client = OpenAI()
-        input_messages = self._build_messages(user_message)
 
         try:
-            response = client.responses.create(
-                model=OPENAI_MODEL,
-                input=input_messages,
-            )
+            response = client.responses.create(model=OPENAI_MODEL, input=messages)
         except Exception as error:
             return self._reply(f"OpenAI request failed: {error}", ok=False)
 
         answer = getattr(response, "output_text", "") or "I did not receive a text answer."
-        self._remember("user", user_message)
-        self._remember("assistant", answer)
         return self._reply(answer, action="ai_chat")
 
-    def _ask_ollama(self, user_message):
+    def _call_ollama(self, messages, timeout=30):
         if not self.is_configured():
             return self._reply(
                 "Ollama is selected, but the local Ollama server is not available. Start Ollama and ensure the model is installed.",
                 ok=False,
             )
 
-        payload = {
-            "model": self.get_model(),
-            "messages": self._build_messages(user_message),
-            "stream": False,
-        }
+        payload = {"model": self.get_model(), "messages": messages, "stream": False}
         request = Request(
             f"{self._get_ollama_host()}/api/chat",
             data=json.dumps(payload).encode("utf-8"),
@@ -145,16 +143,39 @@ class AIService:
         )
 
         try:
-            with urlopen(request, timeout=30) as response:
+            with urlopen(request, timeout=timeout) as response:
                 content = response.read().decode("utf-8")
                 result = json.loads(content) if content else {}
         except (HTTPError, URLError, TimeoutError, ValueError) as error:
             return self._reply(f"Ollama request failed: {error}", ok=False)
 
         answer = result.get("message", {}).get("content", "") or "I did not receive a text answer."
-        self._remember("user", user_message)
-        self._remember("assistant", answer)
         return self._reply(answer, action="ai_chat")
+
+    def _ask_openai(self, user_message):
+        response = self._call_openai(self._build_messages(user_message))
+        if response["ok"]:
+            self._remember("user", user_message)
+            self._remember("assistant", response["message"])
+        return response
+
+    def _ask_ollama(self, user_message):
+        response = self._call_ollama(self._build_messages(user_message))
+        if response["ok"]:
+            self._remember("user", user_message)
+            self._remember("assistant", response["message"])
+        return response
+
+    def complete(self, system_prompt, user_message, timeout=60):
+        """One-off completion that does not touch conversation history — for tasks
+        like document summarization where the input shouldn't pollute chat memory."""
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_message},
+        ]
+        if self.provider == "ollama":
+            return self._call_ollama(messages, timeout=timeout)
+        return self._call_openai(messages)
 
     def ask_stream(self, user_message, chunk_callback):
         if not self.is_configured():
@@ -173,10 +194,14 @@ class AIService:
             method="POST",
         )
 
+        stopped = False
         try:
             with urlopen(request, timeout=60) as response:
                 buffer = []
                 for line in response:
+                    if self._cancel_event.is_set():
+                        stopped = True
+                        break
                     if not line:
                         continue
                     try:
@@ -194,7 +219,14 @@ class AIService:
             chunk_callback(f"Ollama request failed: {error}")
             return self._reply(f"Ollama request failed: {error}", ok=False)
 
-        answer = "".join(buffer).strip() or "I did not receive a text answer."
+        answer = "".join(buffer).strip()
+        if stopped:
+            answer = answer or "Stopped."
+            self._remember("user", user_message)
+            self._remember("assistant", answer)
+            return self._reply(answer, action="ai_chat_stopped")
+
+        answer = answer or "I did not receive a text answer."
         self._remember("user", user_message)
         self._remember("assistant", answer)
         return self._reply(answer, action="ai_chat")

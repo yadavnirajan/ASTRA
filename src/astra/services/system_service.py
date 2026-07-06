@@ -1,13 +1,15 @@
 import platform
+import shutil
 import subprocess
 import webbrowser
 import os
 import re
 import tempfile
 from difflib import SequenceMatcher
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
-from ..config.settings import MAC_APPS, SITES, BASE_DIR
+from .app_discovery import find_app, search_apps
+from ..config.settings import MAC_APPS, SEARCH_ENGINES, SITES, BASE_DIR
 from pathlib import Path
 
 # Locations to search when a bare filename is provided. Can be overridden in tests.
@@ -150,10 +152,17 @@ def open_app(app_key):
     if platform.system() != "Darwin":
         return _reply("Opening apps is currently configured for macOS only.", ok=False)
 
-    app_name = MAC_APPS.get(app_key)
+    normalized_key = (app_key or "").strip().lower()
+    app_name = MAC_APPS.get(normalized_key) or find_app(normalized_key)
+
     if not app_name:
-        apps = ", ".join(sorted(MAC_APPS))
-        return _reply(f"I can open these apps right now: {apps}.", ok=False)
+        suggestions = search_apps(normalized_key)
+        if suggestions:
+            return _reply(
+                f"I could not find an app called '{app_key}'. Did you mean: {', '.join(suggestions)}?",
+                ok=False,
+            )
+        return _reply(f"I could not find an app called '{app_key}' installed on this Mac.", ok=False)
 
     subprocess.Popen(["open", "-a", app_name])
     return _reply(f"Opening {app_name}.", action="open_app")
@@ -185,8 +194,74 @@ def open_site(site_key):
     return _reply(f"Opening {display_name.title()}.", action="open_site")
 
 
+def _battery_status():
+    if platform.system() != "Darwin":
+        return None
+    try:
+        output = subprocess.run(
+            ["pmset", "-g", "batt"], capture_output=True, text=True, timeout=5, check=True
+        ).stdout
+    except Exception:
+        return None
+
+    match = re.search(r"(\d{1,3})%", output)
+    if not match:
+        return None
+    charging = "charging" in output and "discharging" not in output
+    return f"{match.group(1)}% battery{' (charging)' if charging else ''}"
+
+
+def _disk_free_space():
+    try:
+        usage = shutil.disk_usage(str(Path.home()))
+    except OSError:
+        return None
+    free_gb = usage.free / (1024 ** 3)
+    return f"{free_gb:.1f} GB free"
+
+
+def _uptime():
+    try:
+        output = subprocess.run(
+            ["uptime"], capture_output=True, text=True, timeout=5, check=True
+        ).stdout.strip()
+    except Exception:
+        return None
+    match = re.search(r"up\s+(.*?),\s*\d+\s*users?", output)
+    if not match:
+        return None
+    duration = re.sub(r"\s+", " ", match.group(1)).strip()
+    return f"up {duration}"
+
+
 def get_system_info():
-    return _reply(f"You are running {platform.system()} {platform.release()}.")
+    parts = [f"You are running {platform.system()} {platform.release()}."]
+
+    battery = _battery_status()
+    if battery:
+        parts.append(battery.capitalize() + ".")
+
+    disk = _disk_free_space()
+    if disk:
+        parts.append(f"{disk} on your home volume.")
+
+    uptime = _uptime()
+    if uptime:
+        parts.append(f"System has been {uptime}.")
+
+    return _reply(" ".join(parts))
+
+
+def web_search(query, engine=None):
+    q = (query or "").strip()
+    if not q:
+        return _reply("Tell me what you would like me to search for.", ok=False)
+
+    engine_key = (engine or "google").strip().lower()
+    template = SEARCH_ENGINES.get(engine_key, SEARCH_ENGINES["google"])
+    url = template.format(query=quote_plus(q))
+    webbrowser.open(url)
+    return _reply(f'Searching {engine_key.title()} for "{q}".', action="web_search")
 
 
 def open_file(path):
