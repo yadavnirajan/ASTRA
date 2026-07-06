@@ -52,25 +52,37 @@ KNOWN_INTENTS = {
     "list_folder",
     "creator",
     "identity",
+    "send_email",
+    "draft_email",
     "chat",
 }
 
 SYSTEM_PROMPT = (
     "Classify one utterance for the desktop assistant Astra. Reply with ONLY compact JSON, "
-    "no markdown, no explanation. Keys exactly: intent, target, reminder_text, reminder_time, confidence.\n"
+    "no markdown, no explanation. Keys exactly: intent, target, reminder_text, reminder_time, "
+    "email_subject, email_body, confidence.\n"
     "intent: open_site, open_app, open_file, open_folder, reveal_in_finder, reminder, reminder_list, "
     "reminder_cancel, system, time, date, greeting, help, status, clear_chat, volume, screenshot, "
     "lock_screen, sleep_display, power_action, empty_trash, quit_app, open_settings_pane, note_add, "
     "note_list, note_clear, copy_last_reply, web_search, summarize_file, list_folder, creator, "
-    "identity, chat.\n"
+    "identity, send_email, draft_email, chat.\n"
     "target (lowercase, or null): site/app/file/folder name for open_*; 0-100 or up/down/mute/unmute "
     "for volume; app name for quit_app; pane (wifi/bluetooth/sound/display/battery/general) for "
     "open_settings_pane; note text for note_add; search phrase for web_search; restart/shut down/"
     "log out for power_action; which reminder to cancel for reminder_cancel; file name to summarize "
-    "for summarize_file; folder name for list_folder.\n"
+    "for summarize_file; folder name for list_folder; recipient name or email address for "
+    "send_email/draft_email.\n"
     "reminder_text, reminder_time: only set for intent=reminder (a NEW reminder being created), "
     "else null. reminder_list is for viewing existing reminders, never set reminder_text/reminder_time "
-    "for it. confidence: 0-1.\n"
+    "for it.\n"
+    "email_subject, email_body: only set for send_email/draft_email, else null. email_body is the "
+    "message content the user dictated; email_subject is a short subject line - infer a reasonable "
+    "one from the body if the user did not state one explicitly. send_email = the user wants it "
+    'sent right now (e.g. "send an email to X saying Y", "email X about Y"). draft_email = the '
+    'user explicitly wants a draft/review first, not sent yet (e.g. "draft an email to X", "write '
+    'an email to X but don\'t send it"). Default to send_email when it is ambiguous whether they '
+    "want it sent immediately.\n"
+    "confidence: 0-1.\n"
     "system = computer/OS/hardware questions only. status = Astra's own AI provider only, e.g. "
     '"are you using openai or ollama". power_action = restart/shutdown/logout ONLY, never sleep_display '
     "or lock_screen. web_search = ONLY when the user explicitly asks to search/google/look something "
@@ -128,6 +140,8 @@ def _normalize_result(payload):
         "target": target,
         "reminder_text": (payload.get("reminder_text") or None),
         "reminder_time": (payload.get("reminder_time") or None),
+        "email_subject": (payload.get("email_subject") or None),
+        "email_body": (payload.get("email_body") or None),
         "confidence": confidence,
     }
 

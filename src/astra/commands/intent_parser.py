@@ -48,6 +48,11 @@ class IntentParser:
             "take a note that ", "take a note ", "add a note that ", "add note ",
             "make a note that ", "make a note ", "note that ", "note ", "remember that ",
         )
+        self.contact_list_terms = {"list contacts", "show my contacts", "show contacts", "what are my contacts"}
+        self.contact_add_pattern = re.compile(
+            r"^(?:add|save)\s+contact\s+(.+?)\s+(?:as|with\s+email|email)\s+([\w.+-]+@[\w-]+\.[\w.-]+)$",
+            re.IGNORECASE,
+        )
 
     def parse(self, text):
         original = (text or "").strip()
@@ -123,6 +128,18 @@ class IntentParser:
 
         if normalized in self.copy_reply_terms:
             return {"intent": "copy_last_reply", "text": text}
+
+        if normalized in self.contact_list_terms:
+            return {"intent": "contact_list", "text": text}
+
+        contact_match = self.contact_add_pattern.match(original)
+        if contact_match:
+            return {
+                "intent": "contact_add",
+                "target": contact_match.group(1).strip(),
+                "contact_email": contact_match.group(2).strip(),
+                "text": text,
+            }
 
         volume_match = re.match(r"^(?:set )?volume (?:to )?(\d{1,3})\s*%?$", normalized)
         if volume_match:

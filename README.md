@@ -143,6 +143,38 @@ matches).
   for a concise summary. Long documents are truncated to the first ~12,000 characters, noted
   in the reply. Summarization uses a one-off AI call that does not pollute your chat history.
 
+## Email (Gmail)
+
+Astra can draft and send email through the Gmail API. Sending always requires
+confirmation first ("Are you sure you want to send an email to X with subject Y? yes/no")
+since it's irreversible — drafting does not, since it just saves a draft in Gmail for you
+to review.
+
+- **Draft** (safe, no confirmation): `draft an email to sarah@example.com about the
+  project update, say we are on track`
+- **Send** (requires confirmation): `email mom about the party, tell her it starts at 6pm`
+- **Contacts**: `add contact mom as mom@example.com`, `show my contacts` — lets you refer
+  to people by name instead of typing their email address every time. Stored at
+  `~/.astra/contacts.json`. If a name isn't a saved contact, tell Astra the address
+  directly (e.g. "email john@example.com saying...").
+
+**Required one-time setup** (I can't do this part for you — it needs your own Google
+account):
+1. Go to the [Google Cloud Console](https://console.cloud.google.com/), create a project
+   (or use an existing one), and enable the **Gmail API** under APIs & Services → Library.
+2. Under APIs & Services → OAuth consent screen, set it up as **External**, and add your
+   own Gmail address as a test user (the app won't be published/verified, so only test
+   users can authorize it).
+3. Under APIs & Services → Credentials, create an **OAuth client ID** of type **Desktop
+   app**, and download the resulting JSON.
+4. Save that file as `~/.astra/gmail_credentials.json`.
+5. The first time you draft or send an email, a browser window opens for you to log in
+   and grant access. The resulting token is cached at `~/.astra/gmail_token.json` so you
+   won't need to repeat this step.
+
+Until this is set up, draft/send commands reply with a clear "Gmail isn't set up yet"
+message rather than failing silently.
+
 ## Stopping a response mid-generation
 
 A stop button appears next to the chat input while Astra is generating a reply, and cancels
@@ -169,6 +201,8 @@ concurrently and `AIService.ask_stream` checks a cancel flag between each stream
 - Creates, lists, and cancels reminders with natural-language due times, and fires native
   macOS notifications when they're due (including recurring daily/weekly reminders)
 - Browses folder contents and summarizes documents (.txt/.md/.csv/.json/.pdf/.docx)
+- Drafts and sends email via Gmail (with confirmation before sending) and manages a simple
+  local contact book
 - Lets you stop a response while it's still generating
 - Includes starter chat history and settings panels
 

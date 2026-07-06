@@ -4,7 +4,9 @@ import eel
 
 from ..config.settings import CREATOR_NAME
 from ..services.ai_service import AIService
+from ..services.contacts_service import add_contact, list_contacts, resolve_contact
 from ..services.document_service import list_folder, summarize_file
+from ..services.email_service import create_draft, send_email
 from ..services.notes_service import add_note, clear_notes, list_notes
 from ..services.reminder_service import add_reminder, cancel_reminder, list_reminders
 from ..services.system_control import (
@@ -24,7 +26,7 @@ from .intent_engine import IntentEngine
 
 class CommandHandler:
     # Intents that mutate/destroy state and must be confirmed before running for real.
-    CONFIRMATION_INTENTS = {"power_action", "empty_trash", "note_clear"}
+    CONFIRMATION_INTENTS = {"power_action", "empty_trash", "note_clear", "send_email"}
     CONFIRMATION_DESCRIPTIONS = {
         "power_action": {
             "restart": "restart this computer",
@@ -33,6 +35,10 @@ class CommandHandler:
         },
         "empty_trash": "empty the Trash",
         "note_clear": "delete all of your saved notes",
+        "send_email": lambda parsed: (
+            f"send an email to {parsed.get('target')} with subject "
+            f"'{parsed.get('email_subject') or '(no subject)'}'"
+        ),
     }
     YES_WORDS = {"yes", "y", "yeah", "yep", "confirm", "do it", "go ahead", "sure", "ok", "okay"}
     NO_WORDS = {"no", "n", "nope", "cancel", "never mind", "nevermind", "stop"}
@@ -70,11 +76,15 @@ class CommandHandler:
             return self._reply("Okay, cancelled.")
         return None
 
-    def _request_confirmation(self, intent, target):
+    def _request_confirmation(self, parsed):
+        intent = parsed["intent"]
+        target = parsed.get("target")
         description = self.CONFIRMATION_DESCRIPTIONS[intent]
-        if isinstance(description, dict):
+        if callable(description):
+            description = description(parsed)
+        elif isinstance(description, dict):
             description = description.get(target, f"{target} this computer")
-        self.pending_confirmation = {"intent": intent, "target": target}
+        self.pending_confirmation = parsed
         return self._reply(
             f"Are you sure you want to {description}? Say yes to confirm or no to cancel.",
             action="confirm_pending",
@@ -89,6 +99,15 @@ class CommandHandler:
             return empty_trash()
         if intent == "note_clear":
             return clear_notes()
+        if intent == "send_email":
+            to = resolve_contact(target)
+            if not to:
+                return self._reply(
+                    f"I do not have an email address for '{target}'. Add one with "
+                    f"'add contact {target} as their@email.com'.",
+                    ok=False,
+                )
+            return send_email(to, pending.get("email_subject"), pending.get("email_body"))
         return self._reply("I do not have anything pending to confirm.", ok=False)
 
     def _dispatch_intent(self, parsed, now):
@@ -99,7 +118,8 @@ class CommandHandler:
                 "Try: time, date, system, open youtube, open calculator, volume up, take a "
                 "screenshot, note <text>, remind me to <task> at <time>, show my reminders, "
                 "summarize <file>, list files in <folder>, search google for <query>, "
-                "clear chat, or ask me anything."
+                "add contact <name> as <email>, email <name> saying <message>, clear chat, "
+                "or ask me anything."
             )
         if intent == "status":
             return self.ai_service.get_status()
@@ -165,8 +185,26 @@ class CommandHandler:
             return summarize_file(parsed.get("target"), self.ai_service)
         if intent == "list_folder":
             return list_folder(parsed.get("target"))
+        if intent == "contact_add":
+            return add_contact(parsed.get("target"), parsed.get("contact_email"))
+        if intent == "contact_list":
+            return list_contacts()
+        if intent == "draft_email":
+            target = parsed.get("target")
+            if not target:
+                return self._reply("Tell me who to send this email to.", ok=False)
+            to = resolve_contact(target)
+            if not to:
+                return self._reply(
+                    f"I do not have an email address for '{target}'. Add one with "
+                    f"'add contact {target} as their@email.com'.",
+                    ok=False,
+                )
+            return create_draft(to, parsed.get("email_subject"), parsed.get("email_body"))
+        if intent == "send_email" and not parsed.get("target"):
+            return self._reply("Tell me who to send this email to.", ok=False)
         if intent in self.CONFIRMATION_INTENTS:
-            return self._request_confirmation(intent, parsed.get("target"))
+            return self._request_confirmation(parsed)
 
         return None
 

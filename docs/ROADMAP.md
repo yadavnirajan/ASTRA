@@ -60,8 +60,23 @@
       dispatch coverage in `tests/test_command_handler.py`
 
 ## Phase 5 — Email and communication
-- Add draft and send email flows with user confirmation
-- Support contact and message helpers
+- [x] Gmail API integration (`email_service.py`) via OAuth 2.0 — `gmail.compose`/
+      `gmail.send` scopes only, no inbox read access. Token cached at
+      `~/.astra/gmail_token.json` after a one-time browser consent flow
+- [x] `send_email` (always confirmed first — irreversible) and `draft_email` (no
+      confirmation — safe, just saves a draft in Gmail for review)
+- [x] NLU-driven slot extraction for recipient/subject/body (`email_subject`,
+      `email_body` added to the classifier schema) since natural email phrasing has too
+      much variation for regex; deterministic regex isn't used for these two intents
+- [x] Local contact book (`contacts_service.py`, `~/.astra/contacts.json`): `add contact
+      <name> as <email>`, `show my contacts` — resolves names to addresses so you don't
+      have to say the recipient's email out loud every time
+- [x] Tests: `tests/test_email_service.py`, `tests/test_contacts_service.py`,
+      `tests/test_phase5_intents.py`, plus confirmation-flow/dispatch coverage in
+      `tests/test_command_handler.py`
+- [ ] Known limitation: requires the user to create their own Google Cloud OAuth
+      credentials (documented in README) — this can't be provisioned automatically since
+      it needs the user's own Google account
 
 ## Phase 6 — Cross-platform productivity
 - Make the assistant usable across desktop and mobile contexts

@@ -41,6 +41,8 @@ DETERMINISTIC_INTENTS = {
     "list_folder",
     "creator",
     "identity",
+    "contact_add",
+    "contact_list",
 }
 
 
@@ -100,5 +102,14 @@ class IntentEngine:
 
         if intent == "quit_app" and target:
             target = resolve_alias(target)
+
+        if intent in {"send_email", "draft_email"}:
+            return {
+                "intent": intent,
+                "target": target,
+                "email_subject": classified.get("email_subject"),
+                "email_body": classified.get("email_body"),
+                "text": text,
+            }
 
         return {"intent": intent, "target": target, "text": text}

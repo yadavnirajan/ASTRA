@@ -174,6 +174,141 @@ class CommandHandlerTests(unittest.TestCase):
         ask_mock.assert_not_called()
         self.assertIn("Astra", response["message"])
 
+    def test_contact_add_and_list_dispatch(self):
+        handler = CommandHandler()
+
+        with patch(
+            "astra.commands.handlers.add_contact",
+            return_value={"ok": True, "message": "Saved Mom.", "action": "contact_added"},
+        ) as add_mock:
+            handler.process_command("add contact Mom as mom@example.com")
+        add_mock.assert_called_once_with("Mom", "mom@example.com")
+
+        with patch(
+            "astra.commands.handlers.list_contacts",
+            return_value={"ok": True, "message": "none", "action": "contact_list"},
+        ) as list_mock:
+            handler.process_command("show my contacts")
+        list_mock.assert_called_once()
+
+    def test_send_email_requires_confirmation_before_sending(self):
+        handler = CommandHandler()
+
+        with patch(
+            "astra.commands.handlers.resolve_contact", return_value="mom@example.com"
+        ), patch("astra.commands.handlers.send_email") as send_mock:
+            with patch.object(
+                handler.intent_parser,
+                "parse",
+                return_value={
+                    "intent": "send_email",
+                    "target": "mom",
+                    "email_subject": "Dinner",
+                    "email_body": "I will be late tonight.",
+                    "text": "email mom saying I will be late tonight",
+                },
+            ):
+                response = handler.process_command("email mom saying I will be late tonight")
+
+            send_mock.assert_not_called()
+            self.assertIn("confirm", response["message"].lower())
+            self.assertIn("mom", response["message"])
+            self.assertIn("Dinner", response["message"])
+            self.assertEqual(handler.pending_confirmation["email_body"], "I will be late tonight.")
+
+            response2 = handler.process_command("yes")
+            send_mock.assert_called_once_with("mom@example.com", "Dinner", "I will be late tonight.")
+
+    def test_send_email_confirmation_declined_does_not_send(self):
+        handler = CommandHandler()
+
+        with patch.object(
+            handler.intent_parser,
+            "parse",
+            return_value={
+                "intent": "send_email",
+                "target": "mom",
+                "email_subject": "Dinner",
+                "email_body": "Running late.",
+                "text": "email mom",
+            },
+        ):
+            handler.process_command("email mom saying I'm running late")
+
+        with patch("astra.commands.handlers.send_email") as send_mock:
+            response = handler.process_command("no")
+            send_mock.assert_not_called()
+        self.assertIn("cancelled", response["message"].lower())
+
+    def test_send_email_missing_target_asks_who_instead_of_crashing(self):
+        # Regression test: when the classifier couldn't extract a recipient at all
+        # (target=None), the message must not literally interpolate "None".
+        handler = CommandHandler()
+        with patch.object(
+            handler.intent_parser,
+            "parse",
+            return_value={
+                "intent": "send_email",
+                "target": None,
+                "email_subject": "Vacation request",
+                "email_body": None,
+                "text": "write an email to my boss but do not send it yet",
+            },
+        ):
+            response = handler.process_command("write an email to my boss but do not send it yet")
+
+        self.assertFalse(response["ok"])
+        self.assertNotIn("None", response["message"])
+        self.assertIsNone(handler.pending_confirmation)
+
+    def test_send_email_unresolved_contact_reports_missing_address(self):
+        handler = CommandHandler()
+
+        with patch.object(
+            handler.intent_parser,
+            "parse",
+            return_value={
+                "intent": "send_email",
+                "target": "someoneunknown",
+                "email_subject": "Hi",
+                "email_body": "Hello there",
+                "text": "email someoneunknown saying hello there",
+            },
+        ):
+            handler.process_command("email someoneunknown saying hello there")
+
+        with patch("astra.commands.handlers.send_email") as send_mock:
+            response = handler.process_command("yes")
+            send_mock.assert_not_called()
+        self.assertFalse(response["ok"])
+        self.assertIn("someoneunknown", response["message"])
+
+    def test_draft_email_does_not_require_confirmation(self):
+        handler = CommandHandler()
+
+        with patch(
+            "astra.commands.handlers.resolve_contact", return_value="mom@example.com"
+        ), patch(
+            "astra.commands.handlers.create_draft",
+            return_value={"ok": True, "message": "Saved a draft.", "action": "draft_email"},
+        ) as draft_mock:
+            with patch.object(
+                handler.intent_parser,
+                "parse",
+                return_value={
+                    "intent": "draft_email",
+                    "target": "mom",
+                    "email_subject": "Dinner",
+                    "email_body": "Running late.",
+                    "text": "draft an email to mom",
+                },
+            ):
+                response = handler.process_command("draft an email to mom")
+
+        draft_mock.assert_called_once_with("mom@example.com", "Dinner", "Running late.")
+        self.assertIsNone(handler.pending_confirmation)
+        self.assertTrue(response["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
