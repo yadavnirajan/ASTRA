@@ -55,3 +55,11 @@ def processCommandStream(command):
 @eel.expose
 def stopGeneration():
     return handler.stop_generation()
+
+
+@eel.expose
+def notifyWakeWord(message):
+    from ..services.system_control import notify, show_wake_overlay
+
+    notify(message or "Listening...", title="Astra")
+    show_wake_overlay()

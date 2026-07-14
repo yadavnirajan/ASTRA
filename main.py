@@ -1,3 +1,17 @@
+import warnings
+
+# Both are informational, not actual problems: several google.* packages each warn
+# about Python 3.9 being EOL (worded differently per package), and urllib3 warns that
+# this system's LibreSSL isn't OpenSSL. Neither affects functionality.
+#
+# The google warnings are filtered by originating module (catches every package's
+# wording in one rule; FutureWarning is a builtin so there's no import-order concern).
+# The urllib3 one is filtered by message text instead of importing its warning class,
+# since `from urllib3.exceptions import NotOpenSSLWarning` would itself trigger the
+# warning by initializing the urllib3 package before the filter is even registered.
+warnings.filterwarnings("ignore", category=FutureWarning, module=r"google(\..*)?$")
+warnings.filterwarnings("ignore", message=r"urllib3 v2 only supports OpenSSL.*")
+
 from gevent import monkey
 
 # Must happen before any other module imports socket/ssl/threading (eel's server and our

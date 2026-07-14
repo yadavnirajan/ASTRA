@@ -34,6 +34,12 @@ NLU_CONFIDENCE_THRESHOLD = float(os.getenv("NLU_CONFIDENCE_THRESHOLD", "0.5"))
 # A reasoning/"thinking" chat model (e.g. deepseek-r1) is slow and inconsistent for
 # structured classification. Lets the classifier use a smaller/faster model than chat.
 OLLAMA_NLU_MODEL = os.getenv("OLLAMA_NLU_MODEL", OLLAMA_MODEL)
+# Ollama unloads an idle model from memory after ~5 minutes by default, so the very next
+# request pays a slow "cold start" reload - this has repeatedly caused real, user-visible
+# failures (classification timing out and falling back to chat, chat itself then timing
+# out, or the small model hallucinating a nonsense answer under pressure). Keeping the
+# model resident for longer during a session avoids paying that cost more than once.
+OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
 SITES = {
     "google": "https://www.google.com",
     "youtube": "https://www.youtube.com",

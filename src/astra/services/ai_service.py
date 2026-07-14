@@ -13,6 +13,7 @@ from ..config.settings import (
     AI_PROVIDER,
     MAX_HISTORY_ITEMS,
     OLLAMA_HOST,
+    OLLAMA_KEEP_ALIVE,
     OLLAMA_MODEL,
     OPENAI_MODEL,
     PLACEHOLDER_KEYS,
@@ -134,7 +135,12 @@ class AIService:
                 ok=False,
             )
 
-        payload = {"model": self.get_model(), "messages": messages, "stream": False}
+        payload = {
+            "model": self.get_model(),
+            "messages": messages,
+            "stream": False,
+            "keep_alive": OLLAMA_KEEP_ALIVE,
+        }
         request = Request(
             f"{self._get_ollama_host()}/api/chat",
             data=json.dumps(payload).encode("utf-8"),
@@ -186,6 +192,7 @@ class AIService:
             "model": self.get_model(),
             "messages": self._build_messages(user_message),
             "stream": True,
+            "keep_alive": OLLAMA_KEEP_ALIVE,
         }
         request = Request(
             f"{self._get_ollama_host()}/api/chat",

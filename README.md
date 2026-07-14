@@ -175,6 +175,28 @@ account):
 Until this is set up, draft/send commands reply with a clear "Gmail isn't set up yet"
 message rather than failing silently.
 
+## Wake word ("Hey Astra")
+
+Astra listens continuously in the background (via the browser's Web Speech API in
+`continuous` mode) for **"Hello Astra"**, **"Hey Astra"**, or bare **"Astra"** at the start
+of an utterance — no need to click the mic button first.
+
+- **Wake word + command in one breath** ("Hey Astra, what time is it") — strips the wake
+  phrase and sends the rest straight through as a command.
+- **Bare wake word alone** ("Astra") — switches into the same "Listening" state as the mic
+  button and captures your next sentence as the command.
+- **Pauses itself while Astra is speaking**, so it doesn't hear its own replies through the
+  speakers and misfire on them, resuming automatically once the reply finishes.
+- **Fires a native macOS notification** if the wake word triggers while the Astra window
+  doesn't have focus (you're on another tab/app), so you know it heard you even when you
+  can't see the window. Only fires when unfocused — if you're already looking at Astra,
+  the reply is visible on screen and a banner would just be noise.
+
+Two things worth knowing: mic permission is requested immediately on launch (listening
+starts on page load, not just on a button click), and bare "Astra" is the most prone to
+false triggers of the three since it's a single common-ish word — "Hey Astra"/"Hello
+Astra" are more distinctive if that becomes an issue.
+
 ## Stopping a response mid-generation
 
 A stop button appears next to the chat input while Astra is generating a reply, and cancels
@@ -193,6 +215,8 @@ concurrently and `AIService.ask_stream` checks a cancel flag between each stream
 - Handles starter text commands through Python
 - Answers normal questions with an OpenAI or Ollama model
 - Speaks replies back out loud when the command came from voice input
+- Listens continuously for a wake word ("Hey Astra") and notifies you natively if it
+  triggers while you're on another tab or app
 - Keeps short conversation history during the current app session
 - Supports browser speech recognition when available
 - Opens common websites and selected macOS apps, with shorthand/alias support

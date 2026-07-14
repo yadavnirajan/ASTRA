@@ -18,6 +18,11 @@ class IntentParser:
             "who are you", "what are you", "tell me about yourself", "what is your name",
             "who is astra", "introduce yourself", "what's your name",
         }
+        self.wellbeing_terms = {
+            "how are you", "how are you doing", "how's it going", "hows it going",
+            "how you doing", "how are you today", "how do you feel", "are you okay",
+            "are you ok", "how is it going",
+        }
         self.status_terms = {"ai status", "status", "assistant status"}
         self.clear_terms = {"clear chat", "clear conversation", "new chat"}
         self.system_terms = {"system", "system info", "about computer", "computer info"}
@@ -44,6 +49,12 @@ class IntentParser:
         self.note_list_terms = {"list notes", "show notes", "read my notes", "show my notes", "what are my notes", "read notes"}
         self.note_clear_terms = {"clear notes", "delete notes", "clear my notes", "delete all notes", "erase my notes"}
         self.copy_reply_terms = {"copy that", "copy last reply", "copy your last reply", "copy the last message", "copy last answer"}
+        self.play_song_terms = {
+            "play a song", "play a song for me", "play song", "play a song please",
+            "can you play a song", "can you play a song for me", "play music",
+            "play some music", "play me a song", "play me some music",
+            "i want to listen to a song", "i want to listen to music", "play something",
+        }
         self.note_prefixes = (
             "take a note that ", "take a note ", "add a note that ", "add note ",
             "make a note that ", "make a note ", "note that ", "note ", "remember that ",
@@ -53,6 +64,56 @@ class IntentParser:
             r"^(?:add|save)\s+contact\s+(.+?)\s+(?:as|with\s+email|email)\s+([\w.+-]+@[\w-]+\.[\w.-]+)$",
             re.IGNORECASE,
         )
+        self.minimize_terms = {
+            "minimize", "minimize this", "minimize this window", "minimize the window", "minimize window",
+            "minimise", "minimise this", "minimise this window", "minimise the window", "minimise window",
+        }
+        self.maximize_terms = {
+            "maximize", "maximize this", "maximize this window", "maximize the window",
+            "maximise", "maximise this", "maximise this window", "maximise the window",
+            "full screen", "full screen this", "fullscreen", "make this full screen", "full screen mode",
+        }
+        self.exit_fullscreen_terms = {
+            "exit full screen", "exit fullscreen", "leave full screen",
+            "unmaximize", "unmaximise", "exit full screen mode", "turn off full screen",
+        }
+        self.close_window_terms = {"close this window", "close the window", "close window", "close current window"}
+        self.switch_app_terms = {
+            "switch app", "switch apps", "next app", "cmd tab", "command tab",
+            "switch to next app", "switch window", "switch windows",
+        }
+        self.media_control_terms = {
+            "pause": "playpause", "pause music": "playpause", "pause the music": "playpause",
+            "play": "playpause", "resume": "playpause", "resume music": "playpause",
+            "resume playing": "playpause", "unpause": "playpause", "continue playing": "playpause",
+            "stop music": "playpause", "stop the music": "playpause",
+            "next song": "next", "next track": "next", "skip": "next", "skip song": "next",
+            "skip track": "next", "next": "next",
+            "previous song": "previous", "previous track": "previous", "previous": "previous",
+            "last song": "previous", "last track": "previous", "go back a song": "previous",
+        }
+        # "this" is only treated as filler when followed by a colon ("type this: <text>") -
+        # unambiguous. Without a colon it's ambiguous with dictated content that genuinely
+        # starts with "this" (e.g. "dictate this is a test" should type "this is a test",
+        # not "is a test"), so bare "type "/"dictate " is the only other form accepted.
+        self.dictation_prefixes = (
+            "type this: ", "type: ", "type ",
+            "dictate this: ", "dictate: ", "dictate ",
+        )
+        self.keyboard_action_terms = {
+            "press enter": "enter", "hit enter": "enter", "press return": "enter",
+            "press escape": "escape", "hit escape": "escape", "press esc": "escape",
+            "press tab": "tab", "hit tab": "tab", "next field": "tab",
+            "press shift tab": "shift_tab", "shift tab": "shift_tab", "previous field": "shift_tab",
+            "scroll up": "page_up", "scroll up a bit": "page_up", "page up": "page_up",
+            "scroll down": "page_down", "scroll down a bit": "page_down", "page down": "page_down",
+        }
+        self.brightness_terms = {
+            "brightness up": "up", "increase brightness": "up", "brighten the screen": "up",
+            "increase the brightness": "up", "turn up the brightness": "up",
+            "brightness down": "down", "decrease brightness": "down", "dim the screen": "down",
+            "decrease the brightness": "down", "lower the brightness": "down", "turn down the brightness": "down",
+        }
 
     def parse(self, text):
         original = (text or "").strip()
@@ -72,6 +133,8 @@ class IntentParser:
             return {"intent": "creator", "text": text}
         if no_trailing_punct in self.identity_terms:
             return {"intent": "identity", "text": text}
+        if no_trailing_punct in self.wellbeing_terms:
+            return {"intent": "wellbeing", "text": text}
 
         words = normalized.rstrip("!.?").split()
         first_word = words[0].rstrip(",") if words else ""
@@ -85,6 +148,17 @@ class IntentParser:
 
         if normalized in self.system_terms:
             return {"intent": "system", "text": text}
+
+        # Battery queries get their own intent (not "system") so the reply is just the
+        # battery info the user actually asked for, not the whole OS/disk/uptime bundle.
+        # Kept out of NLU entirely: the classifier reliably confused "battery status/
+        # percentage" with the "status" intent (Astra's own AI provider) - this pattern is
+        # a guaranteed-correct fast path. Deliberately requires a question word or a
+        # battery-specific noun immediately after "battery" so "open battery settings" (a
+        # distinct, already-handled intent) doesn't get caught here first.
+        if re.search(r"\b(?:what|how|check)\b.*\bbattery\b", normalized) or \
+           re.search(r"\bbattery\b.*\b(?:percentage|level|status|life|remaining|left)\b", normalized):
+            return {"intent": "battery", "text": text}
 
         if normalized in self.reminder_list_terms:
             return {"intent": "reminder_list", "text": text}
@@ -129,6 +203,44 @@ class IntentParser:
         if normalized in self.copy_reply_terms:
             return {"intent": "copy_last_reply", "text": text}
 
+        if normalized in self.play_song_terms:
+            return {"intent": "play_song", "text": text}
+
+        if normalized in self.exit_fullscreen_terms:
+            return {"intent": "exit_fullscreen", "target": None, "text": text}
+        if normalized in self.maximize_terms:
+            return {"intent": "maximize_window", "target": None, "text": text}
+        for prefix in ("maximize ", "maximise ", "full screen "):
+            if normalized.startswith(prefix):
+                target = resolve_alias(normalized[len(prefix):].strip())
+                return {"intent": "maximize_window", "target": target, "text": text}
+
+        if normalized in self.minimize_terms:
+            return {"intent": "minimize_window", "target": None, "text": text}
+        for prefix in ("minimize ", "minimise "):
+            if normalized.startswith(prefix):
+                target = resolve_alias(normalized[len(prefix):].strip())
+                return {"intent": "minimize_window", "target": target, "text": text}
+
+        if normalized in self.close_window_terms:
+            return {"intent": "close_window", "text": text}
+
+        if normalized in self.switch_app_terms:
+            return {"intent": "switch_app", "text": text}
+
+        if normalized in self.media_control_terms:
+            return {"intent": "media_control", "target": self.media_control_terms[normalized], "text": text}
+
+        for prefix in self.dictation_prefixes:
+            if normalized.startswith(prefix):
+                return {"intent": "type_text", "target": original[len(prefix):].strip(), "text": text}
+
+        if normalized in self.keyboard_action_terms:
+            return {"intent": "keyboard_action", "target": self.keyboard_action_terms[normalized], "text": text}
+
+        if normalized in self.brightness_terms:
+            return {"intent": "brightness", "target": self.brightness_terms[normalized], "text": text}
+
         if normalized in self.contact_list_terms:
             return {"intent": "contact_list", "text": text}
 
@@ -160,6 +272,37 @@ class IntentParser:
                 note_text = original[len(prefix):].strip()
                 return {"intent": "note_add", "target": note_text, "text": text}
 
+        # "close folder <name>" (and the bare "close folder"/"close the folder") must be
+        # checked before the generic quit/close catch-all below, otherwise it would try to
+        # quit an app literally named "folder". Both a prefix ("close folder downloads")
+        # and a natural suffix ("close the downloads folder") phrasing are accepted.
+        close_folder_match = re.match(r"^close (?:the )?folder(?:\s+(.+))?$", normalized)
+        if close_folder_match:
+            target = (close_folder_match.group(1) or "").strip()
+            return {"intent": "close_folder", "target": target, "text": text}
+        close_folder_suffix_match = re.match(r"^close (?:my |the )?(.+?)\s+folder$", normalized)
+        if close_folder_suffix_match:
+            return {"intent": "close_folder", "target": close_folder_suffix_match.group(1).strip(), "text": text}
+
+        # "close <pane> settings" (e.g. "close bluetooth settings") must be checked before
+        # the generic quit/close catch-all below, which would otherwise look for a
+        # nonexistent app literally named "bluetooth settings" - panes aren't separate
+        # windows/apps in System Settings, so "closing" one just means quitting the whole
+        # System Settings app (which is already a known MAC_APPS entry - "quit_app" handles
+        # the rest from here).
+        close_pane_match = re.match(
+            r"^close (?:my |the )?(wifi|bluetooth|sound|display|network|battery|privacy|security|general|storage)\s*(settings?|preferences?)?$",
+            normalized,
+        )
+        if close_pane_match:
+            return {"intent": "quit_app", "target": "system settings", "text": text}
+        if normalized in {
+            "close settings", "close my settings", "close the settings",
+            "close system settings", "close my system settings",
+            "close system preferences", "close my system preferences", "close preferences",
+        }:
+            return {"intent": "quit_app", "target": "system settings", "text": text}
+
         if normalized.startswith("quit ") or normalized.startswith("close "):
             prefix_len = len("quit ") if normalized.startswith("quit ") else len("close ")
             target = normalized[prefix_len:].strip()
@@ -168,7 +311,7 @@ class IntentParser:
             return {"intent": "quit_app", "target": target, "text": text}
 
         pane_match = re.match(
-            r"^open (?:my |the )?(wifi|bluetooth|sound|display|network|battery|privacy|security|general|storage)\s*(settings|preferences)?$",
+            r"^open (?:my |the )?(wifi|bluetooth|sound|display|network|battery|privacy|security|general|storage)\s*(settings?|preferences?)?$",
             normalized,
         )
         if pane_match:
@@ -210,6 +353,19 @@ class IntentParser:
         if browse_match:
             return {"intent": "list_folder", "target": browse_match.group(1).strip(), "text": text}
 
+        # "open browser" means the user's actual default browser (whichever app that is),
+        # not a literal app named "browser" - must be checked before the generic
+        # open_prefixes loop below, which would otherwise send "browser" to open_app()
+        # and fail to find any such app.
+        browser_terms = {
+            "open browser", "open the browser", "open my browser", "open a browser",
+            "open default browser", "open the default browser", "open my default browser",
+            "open web browser", "open the web browser", "launch browser",
+            "launch the browser", "launch my browser", "launch default browser",
+        }
+        if normalized in browser_terms:
+            return {"intent": "open_browser", "text": text}
+
         # File and folder opening / reveal phrases
         file_prefixes = (
             "open file ", "open the file ", "show file ", "reveal file ",
@@ -227,7 +383,10 @@ class IntentParser:
 
         # Accept a variety of natural phrases for opening sites/apps:
         # examples: "open facebook", "open my facebook", "go to facebook", "visit facebook.com"
-        open_prefixes = ("open ", "open my ", "open the ", "go to ", "go to my ", "visit ", "visit my ", "launch ")
+        open_prefixes = (
+            "open ", "open my ", "open the ", "go to ", "go to my ", "visit ", "visit my ", "launch ",
+            "switch to ", "switch to my ",
+        )
         for prefix in open_prefixes:
             if normalized.startswith(prefix):
                 target = normalized[len(prefix):].strip()

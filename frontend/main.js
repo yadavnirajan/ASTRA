@@ -12,6 +12,20 @@ $(document).ready(function () {
     var recognition = null;
     var suggestionsPanel = $("#suggestions-panel");
     var pendingVoiceReply = false;
+    var wakeWordEnabled = true;
+    var recognitionMode = "idle"; // "idle" | "wake_listening" | "command_listening"
+    var switchingMode = false; // true while deliberately stopping recognition to change mode,
+                                // so the resulting onend is ignored instead of treated as a real stop
+    var ttsSpeaking = false;
+    var wakeWordPattern = /^(?:hello\s+astra|hey\s+astra|astra)\b[,]?\s*/i;
+    // Response actions that mean "Astra just asked a follow-up question and is waiting on
+    // a spoken answer" - for these, go straight into command capture once she's done
+    // talking instead of ambient wake-word listening, so the user doesn't have to say
+    // "Astra" again just to answer her.
+    var FOLLOWUP_LISTEN_ACTIONS = new Set(["ask_song_name", "confirm_pending"]);
+    var commandCaptureWatchdog = null;
+    var pendingCommandCapture = false; // true while switchingMode specifically means "wake session is
+                                        // stopping so we can start command capture" (vs. e.g. a periodic refresh)
 
     if (window.speechSynthesis) {
         window.speechSynthesis.getVoices(); // kick off async voice list loading early
@@ -131,7 +145,8 @@ $(document).ready(function () {
 
         addMessage("Astra", response.message, response.ok ? "astra-message" : "error-message");
         if (pendingVoiceReply) {
-            speak(cleanForSpeech(response.message));
+            var afterSpeaking = FOLLOWUP_LISTEN_ACTIONS.has(response.action) ? beginCommandCapture : null;
+            speak(cleanForSpeech(response.message), afterSpeaking);
             pendingVoiceReply = false;
         }
     }
@@ -184,7 +199,7 @@ $(document).ready(function () {
         chatHistory.scrollTop(chatHistory[0].scrollHeight);
     }
 
-    function finalizeStreamingReply(message, ok) {
+    function finalizeStreamingReply(message, ok, action) {
         if (typingCursor) {
             clearInterval(typingCursor);
             typingCursor = null;
@@ -202,7 +217,12 @@ $(document).ready(function () {
         }
 
         if (pendingVoiceReply) {
-            speak(cleanForSpeech(message));
+            // Astra asked a follow-up question (e.g. "tell me the song name") and is
+            // waiting on a spoken answer - go straight into command capture once she's
+            // done talking instead of falling back to ambient wake-word listening, so
+            // the user doesn't have to say "Astra" again just to answer her.
+            var afterSpeaking = FOLLOWUP_LISTEN_ACTIONS.has(action) ? beginCommandCapture : null;
+            speak(cleanForSpeech(message), afterSpeaking);
             pendingVoiceReply = false;
         }
     }
@@ -329,9 +349,21 @@ $(document).ready(function () {
             .trim();
     }
 
-    function speak(text) {
+    function speak(text, onDone) {
+        // Defaults to resuming ambient wake-word listening ("Hey Astra") once Astra is
+        // done talking - callers expecting a direct spoken answer (e.g. a follow-up
+        // question) can pass beginCommandCapture instead to skip needing the wake word.
+        var afterSpeaking = onDone || startWakeListening;
+
         if (!window.speechSynthesis || !text) {
+            afterSpeaking();
             return;
+        }
+
+        // Pause ambient wake-word listening while Astra is talking so it doesn't
+        // pick up its own voice through the speakers and mistake it for a command.
+        if (recognitionMode === "wake_listening" && recognition) {
+            try { recognition.stop(); } catch (e) {}
         }
 
         var utterance = new SpeechSynthesisUtterance(text);
@@ -344,6 +376,16 @@ $(document).ready(function () {
         if (preferredVoice) {
             utterance.voice = preferredVoice;
         }
+
+        ttsSpeaking = true;
+        utterance.onend = function () {
+            ttsSpeaking = false;
+            afterSpeaking();
+        };
+        utterance.onerror = function () {
+            ttsSpeaking = false;
+            afterSpeaking();
+        };
 
         window.speechSynthesis.cancel();
         window.speechSynthesis.speak(utterance);
@@ -388,6 +430,7 @@ $(document).ready(function () {
     function setupSpeechRecognition() {
         var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!SpeechRecognition) {
+            console.log("[Astra] SpeechRecognition is not supported in this browser");
             return;
         }
 
@@ -397,7 +440,43 @@ $(document).ready(function () {
         recognition.maxAlternatives = 1;
 
         recognition.onresult = function (event) {
-            var transcript = event.results[0][0].transcript;
+            var lastResult = event.results[event.results.length - 1];
+            var transcript = (lastResult[0].transcript || "").trim();
+
+            if (recognitionMode === "wake_listening") {
+                console.log("[Astra] heard (wake mode):", JSON.stringify(transcript));
+                var match = wakeWordPattern.exec(transcript);
+                if (!match) {
+                    return; // ambient speech that wasn't the wake word - ignore it
+                }
+
+                var remainder = transcript.slice(match[0].length).trim();
+                if (remainder) {
+                    // wake word plus the command in the same breath, e.g. "hey astra what time is it"
+                    notifyIfUnfocused(remainder);
+                    showHome();
+                    sendCommand(remainder, true);
+                } else {
+                    // bare wake word - acknowledge and listen for the actual command next
+                    notifyIfUnfocused("Listening...");
+                    beginCommandCapture();
+                }
+                return;
+            }
+
+            if (wakeWordPattern.test(transcript) && !transcript.replace(wakeWordPattern, "").trim()) {
+                // We only reach this point when recognitionMode isn't "wake_listening", so a
+                // bare "Astra" here is always a stray/misrouted result - either a repeated
+                // wake word during command capture, or a delayed result from an old session
+                // that arrived after recognitionMode had already drifted back to "idle" (the
+                // async stop()/onend timing means this can land in either state, not just
+                // "command_listening"). Never send the bare wake word itself to the AI as if
+                // it were a real command - just (re)start listening for the actual one.
+                console.log("[Astra] ignoring stray wake word outside wake_listening mode, mode was:", recognitionMode, JSON.stringify(transcript));
+                beginCommandCapture();
+                return;
+            }
+
             showHome();
             chatbox.val(transcript);
             sendButton.prop("hidden", false);
@@ -406,14 +485,183 @@ $(document).ready(function () {
             sendButton.prop("hidden", true);
         };
 
-        recognition.onerror = function () {
-            showHome();
-            var message = "I could not hear clearly. Please try again or type your command.";
-            addMessage("Astra", message, "error-message");
-            speak(message);
+        recognition.onerror = function (event) {
+            // "no-speech"/"aborted" fire constantly during ambient wake-word listening
+            // whenever there's a pause - that's expected, log only, not a real error.
+            console.log("[Astra] speech recognition error:", event.error, "mode:", recognitionMode);
+
+            if (recognitionMode === "command_listening") {
+                showHome();
+                var message = "I could not hear clearly. Please try again or type your command.";
+                addMessage("Astra", message, "error-message");
+                speak(message);
+            }
+            if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+                var wasEnabled = wakeWordEnabled;
+                wakeWordEnabled = false;
+                if (wasEnabled) {
+                    addMessage(
+                        "Astra",
+                        "Microphone access was denied, so wake-word listening (\"Hey Astra\") is " +
+                        "off for this session. Allow microphone access for this site and reload to re-enable it.",
+                        "error-message"
+                    );
+                }
+            }
         };
 
-        recognition.onend = showHome;
+        recognition.onend = function () {
+            if (commandCaptureWatchdog) {
+                clearTimeout(commandCaptureWatchdog);
+                commandCaptureWatchdog = null;
+            }
+            if (switchingMode) {
+                if (pendingCommandCapture) {
+                    // The wake session has now genuinely stopped (confirmed by this real
+                    // onend, not a guessed delay) - safe to start the command-capture
+                    // session without risking an InvalidStateError race.
+                    pendingCommandCapture = false;
+                    switchingMode = false;
+                    startCommandCaptureNow();
+                    return;
+                }
+                // This onend came from some other deliberate stop() (e.g. the periodic
+                // wake-listening refresh) - that caller's own setTimeout restarts things.
+                // Ignore it here so we don't clobber that transition.
+                return;
+            }
+            if (recognitionMode === "command_listening") {
+                showHome();
+            }
+            recognitionMode = "idle";
+            if (wakeWordEnabled && !ttsSpeaking) {
+                startWakeListening();
+            }
+        };
+    }
+
+    function notifyIfUnfocused(message) {
+        // Only bother with a native notification if the user is actually looking
+        // elsewhere - if the Astra window already has focus, they can see the reply.
+        if (document.hasFocus()) {
+            return;
+        }
+        if (window.eel && eel.notifyWakeWord) {
+            eel.notifyWakeWord(message);
+        }
+    }
+
+    function startWakeListening() {
+        if (!recognition || !wakeWordEnabled || recognitionMode === "command_listening" || switchingMode) {
+            console.log("[Astra] startWakeListening() skipped - recognition:", !!recognition,
+                "wakeWordEnabled:", wakeWordEnabled, "mode:", recognitionMode, "switchingMode:", switchingMode);
+            return;
+        }
+        recognitionMode = "wake_listening";
+        recognition.continuous = true;
+        try {
+            recognition.start();
+            console.log("[Astra] wake-word listening started");
+        } catch (e) {
+            console.log("[Astra] recognition.start() threw (likely already running):", e.message);
+        }
+    }
+
+    // Chrome's continuous SpeechRecognition can silently die - no "error" event, no "end"
+    // event, nothing for the existing auto-restart logic to react to - just stops hearing
+    // anything. Rather than chase the exact cause, periodically force a clean stop+restart
+    // cycle so a silently-dead session can't stay dead for more than ~25s.
+    function refreshWakeListening() {
+        if (recognitionMode !== "wake_listening" || !recognition) {
+            return;
+        }
+        console.log("[Astra] periodic wake-listening refresh");
+        switchingMode = true;
+        try {
+            recognition.stop();
+        } catch (e) {}
+        try {
+            recognition.abort();
+        } catch (e) {}
+        window.setTimeout(function () {
+            switchingMode = false;
+            recognitionMode = "idle";
+            startWakeListening();
+        }, 250);
+    }
+
+    window.setInterval(function () {
+        if (recognitionMode === "wake_listening" && !ttsSpeaking) {
+            refreshWakeListening();
+        }
+    }, 25000);
+
+    function startCommandCaptureNow() {
+        recognition.continuous = false;
+        if (window.eel && eel.playAssistantSound) {
+            eel.playAssistantSound();
+        }
+        showListening("Listening");
+        try {
+            recognition.start();
+        } catch (e) {
+            console.log("[Astra] command capture recognition.start() threw:", e.message);
+            if (commandCaptureWatchdog) {
+                clearTimeout(commandCaptureWatchdog);
+                commandCaptureWatchdog = null;
+            }
+            recognitionMode = "idle";
+            showHome();
+            startWakeListening();
+        }
+    }
+
+    function beginCommandCapture() {
+        var wasWakeListening = recognitionMode === "wake_listening";
+        recognitionMode = "command_listening";
+
+        // Safety net covering the whole transition (waiting for the old session to stop,
+        // plus actually listening): if nothing - no result, error, or end event - happens
+        // in time (a known Chrome flakiness), recognitionMode would otherwise stay stuck at
+        // "command_listening" forever, which makes startWakeListening() bail out on every
+        // subsequent wake word. Force a reset if that happens.
+        if (commandCaptureWatchdog) {
+            clearTimeout(commandCaptureWatchdog);
+        }
+        commandCaptureWatchdog = window.setTimeout(function () {
+            commandCaptureWatchdog = null;
+            if (recognitionMode !== "command_listening") {
+                return;
+            }
+            console.log("[Astra] command capture watchdog: stuck transitioning, forcing reset");
+            switchingMode = false;
+            pendingCommandCapture = false;
+            recognitionMode = "idle";
+            try { recognition.abort(); } catch (e) {}
+            showHome();
+            startWakeListening();
+        }, 8000);
+
+        if (wasWakeListening) {
+            // recognition.stop() is asynchronous - wait for the real onend event to confirm
+            // the old session actually stopped before starting the next one. A fixed delay
+            // here previously raced with slow stops and threw InvalidStateError, silently
+            // falling back to wake mode instead of actually capturing the command.
+            switchingMode = true;
+            pendingCommandCapture = true;
+            try {
+                recognition.stop();
+            } catch (e) {
+                // stop() itself failed (already stopped) - onend may never fire for it,
+                // so don't wait; start the command session directly.
+                switchingMode = false;
+                pendingCommandCapture = false;
+                startCommandCaptureNow();
+            }
+            return;
+        }
+
+        startCommandCaptureNow();
     }
 
     startTextAnimation(".text", {
@@ -500,14 +748,13 @@ $(document).ready(function () {
             window.speechSynthesis.cancel();
         }
 
-        if (window.eel && eel.playAssistantSound) {
-            eel.playAssistantSound();
-        }
-        showListening("Listening");
-
         if (recognition) {
-            recognition.start();
+            beginCommandCapture();
         } else {
+            if (window.eel && eel.playAssistantSound) {
+                eel.playAssistantSound();
+            }
+            showListening("Listening");
             setTimeout(function () {
                 showHome();
                 var message = "Voice recognition is not available in this browser. Type a command instead.";
@@ -526,7 +773,16 @@ $(document).ready(function () {
         addMessage("Astra", "Started a new chat.", "astra-message");
     });
 
+    if (navigator.permissions && navigator.permissions.query) {
+        navigator.permissions.query({ name: "microphone" }).then(function (status) {
+            console.log("[Astra] microphone permission state:", status.state);
+        }).catch(function (err) {
+            console.log("[Astra] could not query microphone permission:", err.message);
+        });
+    }
+
     setupSpeechRecognition();
+    startWakeListening();
     loadAssistantStatus();
     loadOllamaModels();
     speakIntro();

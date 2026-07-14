@@ -99,5 +99,24 @@ class SystemServicePathResolutionTests(unittest.TestCase):
                 ss.SEARCH_LOCATIONS = old_search
 
 
+class BatteryStatusTests(unittest.TestCase):
+    def test_get_battery_status_returns_only_battery_info(self):
+        pmset_output = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=123)\t82%; discharging; 3:45 remaining present: true\n"
+        with patch("astra.services.system_service.platform.system", return_value="Darwin"), \
+             patch("astra.services.system_service.subprocess.run") as mock_run:
+            mock_run.return_value.stdout = pmset_output
+            response = ss.get_battery_status()
+
+        self.assertTrue(response["ok"])
+        self.assertEqual(response["message"], "82% battery.")
+
+    def test_get_battery_status_on_non_mac_is_graceful(self):
+        with patch("astra.services.system_service.platform.system", return_value="Linux"):
+            response = ss.get_battery_status()
+
+        self.assertFalse(response["ok"])
+        self.assertIn("macOS", response["message"])
+
+
 if __name__ == "__main__":
     unittest.main()

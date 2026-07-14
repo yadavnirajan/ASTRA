@@ -8,19 +8,28 @@ from ..services.contacts_service import add_contact, list_contacts, resolve_cont
 from ..services.document_service import list_folder, summarize_file
 from ..services.email_service import create_draft, send_email
 from ..services.notes_service import add_note, clear_notes, list_notes
+from ..services.music_service import next_track, play_pause, play_song, previous_track
 from ..services.reminder_service import add_reminder, cancel_reminder, list_reminders
 from ..services.system_control import (
+    adjust_brightness,
+    close_folder,
+    close_window,
     copy_to_clipboard,
     empty_trash,
     handle_volume,
     lock_screen,
+    minimize_window,
     open_settings_pane,
     power_action,
+    press_key,
     quit_app,
+    set_fullscreen,
     sleep_display,
+    switch_to_next_app,
     take_screenshot,
+    type_text,
 )
-from ..services.system_service import get_system_info, open_app, open_site, open_file, open_folder, reveal_in_finder, web_search
+from ..services.system_service import get_battery_status, get_system_info, open_app, open_browser, open_site, open_file, open_folder, reveal_in_finder, web_search
 from .intent_engine import IntentEngine
 
 
@@ -47,6 +56,7 @@ class CommandHandler:
         self.ai_service = AIService()
         self.intent_parser = IntentEngine(self.ai_service)
         self.pending_confirmation = None
+        self.pending_song_request = False
         self.last_message = None
 
     def _reply(self, message, action=None, ok=True, **kwargs):
@@ -57,7 +67,7 @@ class CommandHandler:
     def _emit_stream_response(self, response, intent):
         if intent != "copy_last_reply":
             self.last_message = response.get("message")
-        eel.finalizeStreamingReply(response["message"], response.get("ok", True))
+        eel.finalizeStreamingReply(response["message"], response.get("ok", True), response.get("action"))
         if response.get("action") == "search_results":
             eel.showPathSuggestions(response.get("suggestions", []))
 
@@ -75,6 +85,12 @@ class CommandHandler:
         if self._is_confirmation_word(text, self.NO_WORDS):
             return self._reply("Okay, cancelled.")
         return None
+
+    def _resolve_pending_song_request(self, original_text, text):
+        self.pending_song_request = False
+        if self._is_confirmation_word(text, self.NO_WORDS):
+            return self._reply("Okay, never mind.")
+        return play_song(original_text)
 
     def _request_confirmation(self, parsed):
         intent = parsed["intent"]
@@ -129,6 +145,8 @@ class CommandHandler:
             return self._reply(
                 f"I am Astra, a desktop voice assistant for task automation and productivity, built by {CREATOR_NAME}."
             )
+        if intent == "wellbeing":
+            return self._reply("I'm doing great, thanks for asking! How can I help you today?")
         if intent == "switch_provider":
             return self.ai_service.set_provider(parsed["target"])
         if intent == "greeting":
@@ -139,10 +157,14 @@ class CommandHandler:
             return self._reply(f"Today is {now.strftime('%A, %B %d, %Y')}.")
         if intent == "system":
             return get_system_info()
+        if intent == "battery":
+            return get_battery_status()
         if intent == "open_site":
             return open_site(parsed["target"])
         if intent == "open_app":
             return open_app(parsed["target"])
+        if intent == "open_browser":
+            return open_browser()
         if intent == "open_file":
             return open_file(parsed.get("target"))
         if intent == "open_folder":
@@ -171,6 +193,8 @@ class CommandHandler:
             return sleep_display()
         if intent == "quit_app":
             return quit_app(parsed.get("target"))
+        if intent == "close_folder":
+            return close_folder(parsed.get("target"))
         if intent == "open_settings_pane":
             return open_settings_pane(parsed.get("target"))
         if intent == "note_add":
@@ -179,6 +203,32 @@ class CommandHandler:
             return list_notes()
         if intent == "copy_last_reply":
             return copy_to_clipboard(self.last_message)
+        if intent == "play_song":
+            self.pending_song_request = True
+            return self._reply("Sure! Tell me the song name.", action="ask_song_name")
+        if intent == "minimize_window":
+            return minimize_window(parsed.get("target"))
+        if intent == "maximize_window":
+            return set_fullscreen(parsed.get("target"), enabled=True)
+        if intent == "exit_fullscreen":
+            return set_fullscreen(parsed.get("target"), enabled=False)
+        if intent == "close_window":
+            return close_window()
+        if intent == "switch_app":
+            return switch_to_next_app()
+        if intent == "media_control":
+            action = parsed.get("target")
+            if action == "next":
+                return next_track()
+            if action == "previous":
+                return previous_track()
+            return play_pause()
+        if intent == "type_text":
+            return type_text(parsed.get("target"))
+        if intent == "keyboard_action":
+            return press_key(parsed.get("target"))
+        if intent == "brightness":
+            return adjust_brightness(parsed.get("target"))
         if intent == "web_search":
             return web_search(parsed.get("target"), parsed.get("engine"))
         if intent == "summarize_file":
@@ -227,6 +277,11 @@ class CommandHandler:
                 self.last_message = resolved.get("message")
                 return resolved
 
+        if self.pending_song_request:
+            response = self._resolve_pending_song_request(original_text, text)
+            self.last_message = response.get("message")
+            return response
+
         parsed = self.intent_parser.parse(original_text)
         response = self._dispatch_intent(parsed, now)
         if response is None:
@@ -256,6 +311,11 @@ class CommandHandler:
             if resolved is not None:
                 self._emit_stream_response(resolved, "confirmation")
                 return
+
+        if self.pending_song_request:
+            response = self._resolve_pending_song_request(original_text, text)
+            self._emit_stream_response(response, "play_song")
+            return
 
         parsed = self.intent_parser.parse(original_text)
         response = self._dispatch_intent(parsed, now)

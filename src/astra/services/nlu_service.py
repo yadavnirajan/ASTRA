@@ -15,6 +15,7 @@ from ..config.settings import (
     NLU_COOLDOWN_SECONDS,
     NLU_CONFIDENCE_THRESHOLD,
     NLU_ENABLED,
+    OLLAMA_KEEP_ALIVE,
     OLLAMA_NLU_MODEL,
     OPENAI_MODEL,
 )
@@ -22,11 +23,13 @@ from ..config.settings import (
 KNOWN_INTENTS = {
     "open_site",
     "open_app",
+    "open_browser",
     "open_file",
     "open_folder",
     "reveal_in_finder",
     "reminder",
     "system",
+    "battery",
     "time",
     "date",
     "greeting",
@@ -40,11 +43,13 @@ KNOWN_INTENTS = {
     "power_action",
     "empty_trash",
     "quit_app",
+    "close_folder",
     "open_settings_pane",
     "note_add",
     "note_list",
     "note_clear",
     "copy_last_reply",
+    "play_song",
     "web_search",
     "reminder_list",
     "reminder_cancel",
@@ -52,8 +57,18 @@ KNOWN_INTENTS = {
     "list_folder",
     "creator",
     "identity",
+    "wellbeing",
     "send_email",
     "draft_email",
+    "minimize_window",
+    "maximize_window",
+    "exit_fullscreen",
+    "close_window",
+    "switch_app",
+    "media_control",
+    "type_text",
+    "keyboard_action",
+    "brightness",
     "chat",
 }
 
@@ -61,17 +76,23 @@ SYSTEM_PROMPT = (
     "Classify one utterance for the desktop assistant Astra. Reply with ONLY compact JSON, "
     "no markdown, no explanation. Keys exactly: intent, target, reminder_text, reminder_time, "
     "email_subject, email_body, confidence.\n"
-    "intent: open_site, open_app, open_file, open_folder, reveal_in_finder, reminder, reminder_list, "
-    "reminder_cancel, system, time, date, greeting, help, status, clear_chat, volume, screenshot, "
-    "lock_screen, sleep_display, power_action, empty_trash, quit_app, open_settings_pane, note_add, "
-    "note_list, note_clear, copy_last_reply, web_search, summarize_file, list_folder, creator, "
-    "identity, send_email, draft_email, chat.\n"
+    "intent: open_site, open_app, open_browser, open_file, open_folder, reveal_in_finder, reminder, reminder_list, "
+    "reminder_cancel, system, battery, time, date, greeting, help, status, clear_chat, volume, "
+    "screenshot, lock_screen, sleep_display, power_action, empty_trash, quit_app, close_folder, "
+    "open_settings_pane, note_add, note_list, note_clear, copy_last_reply, play_song, web_search, "
+    "summarize_file, list_folder, creator, identity, wellbeing, send_email, draft_email, "
+    "minimize_window, maximize_window, exit_fullscreen, close_window, switch_app, media_control, "
+    "type_text, keyboard_action, brightness, chat.\n"
     "target (lowercase, or null): site/app/file/folder name for open_*; 0-100 or up/down/mute/unmute "
-    "for volume; app name for quit_app; pane (wifi/bluetooth/sound/display/battery/general) for "
+    "for volume; app name for quit_app; folder name for close_folder (null if the user did not name "
+    "one, e.g. just \"close this folder\"); pane (wifi/bluetooth/sound/display/battery/general) for "
     "open_settings_pane; note text for note_add; search phrase for web_search; restart/shut down/"
     "log out for power_action; which reminder to cancel for reminder_cancel; file name to summarize "
     "for summarize_file; folder name for list_folder; recipient name or email address for "
-    "send_email/draft_email.\n"
+    "send_email/draft_email; app name or null for minimize_window/maximize_window/exit_fullscreen "
+    "(null means whatever is currently frontmost); playpause/next/previous for media_control; the "
+    "exact text to type for type_text; enter/escape/tab/shift_tab/page_up/page_down for "
+    "keyboard_action; up/down for brightness.\n"
     "reminder_text, reminder_time: only set for intent=reminder (a NEW reminder being created), "
     "else null. reminder_list is for viewing existing reminders, never set reminder_text/reminder_time "
     "for it.\n"
@@ -83,11 +104,42 @@ SYSTEM_PROMPT = (
     'an email to X but don\'t send it"). Default to send_email when it is ambiguous whether they '
     "want it sent immediately.\n"
     "confidence: 0-1.\n"
-    "system = computer/OS/hardware questions only. status = Astra's own AI provider only, e.g. "
-    '"are you using openai or ollama". power_action = restart/shutdown/logout ONLY, never sleep_display '
-    "or lock_screen. web_search = ONLY when the user explicitly asks to search/google/look something "
+    "system = general computer/OS overview questions (e.g. \"system info\", \"about this "
+    'computer\") - a broad summary, NOT specifically about the battery. battery = ONLY '
+    'battery/charge questions (e.g. "battery percentage", "how much battery do I have", '
+    '"battery status") - use battery instead of system whenever battery/charge is the '
+    "specific thing asked about, so the reply is just that, not a whole system rundown. "
+    'status = ONLY Astra\'s own AI chat provider, e.g. "are you using openai or ollama", '
+    '"ai status" - NEVER battery, disk, or any hardware question, even though the word '
+    '"status" sounds similar to "battery status" - a battery question is always battery, '
+    "never status. open_browser = the user wants their default web browser opened, "
+    'without naming a specific one (e.g. "open browser", "open my default browser") - '
+    "target is null. If they name a specific browser (e.g. \"open chrome\", \"open "
+    'safari"), that is open_app instead, not open_browser. '
+    "power_action = restart/shutdown/logout ONLY, never sleep_display "
+    "or lock_screen. close_folder = closing an already-open Finder folder window "
+    '(e.g. "close the downloads folder", "close this folder window") - target is the folder\'s '
+    "name, or null if unspecified. This is NOT quit_app: quit_app fully quits an application "
+    "(e.g. \"close photos\", \"quit spotify\"), close_folder only dismisses a Finder window "
+    "showing a folder's contents. web_search = ONLY when the user explicitly asks to search/google/look something "
     'up in a browser (e.g. "search google for X", "look up X"). A general-knowledge question Astra '
     'can just answer directly (e.g. "what is the capital of France") is chat, NOT web_search. '
+    'play_song = the user wants music/a song played (e.g. "play a song", "play some music", '
+    '"put on a song for me"), whether or not they name a specific song yet - target is always '
+    "null for this (Astra asks for the song name as a separate follow-up turn, it is never "
+    "parsed out of this utterance). This is NOT media_control: media_control controls "
+    'whatever is ALREADY playing (e.g. "pause", "resume", "next track", "skip") - it never '
+    "opens anything new. play_song is for starting something new. minimize_window/"
+    "maximize_window/exit_fullscreen = window management, not quitting an app - this is NOT "
+    'quit_app: "minimize photos" leaves Photos running, just hides its window, while "quit '
+    'photos"/"close photos" ends the app entirely. close_window = closes only the frontmost '
+    'window (e.g. "close this window") - distinct from close_folder (a Finder folder window '
+    "specifically) and quit_app (the whole application). type_text = the user is dictating "
+    'literal text to be typed into whatever app/field currently has focus (e.g. "type hello '
+    'world", "dictate this is a test") - target is the exact text, preserving their wording, '
+    "never summarized or altered. keyboard_action = pressing a specific key "
+    '(enter/escape/tab/shift+tab) or scrolling (page up/down), e.g. "press enter", "scroll '
+    'down". '
     "summarize_file = the user wants the CONTENT/overview/gist of one specific file read and "
     'summarized (e.g. "summarize report.pdf", "give me an overview of the notes file"). '
     "list_folder = the user wants to see what files/items EXIST inside a folder/directory "
@@ -101,6 +153,10 @@ SYSTEM_PROMPT = (
     '"what are you", "tell me about yourself", "what is your name"). identity is NOT the same '
     'as creator: "who are you" asks about Astra itself, "who made you"/"who built you" asks '
     "about the developer. Never classify a bare \"who are you\" as creator. "
+    'wellbeing = a casual check-in on how Astra is doing (e.g. "how are you", "how are you '
+    'doing", "are you okay"). wellbeing is NOT identity: identity asks WHAT Astra is (its '
+    'nature/name/purpose), wellbeing asks HOW it is feeling right now - small talk, not a '
+    "request for a description of the assistant. "
     "chat = conversational or anything unmatched. Never invent a target."
 )
 
@@ -203,6 +259,7 @@ class NluService:
             "format": "json",
             "think": False,  # skip chain-of-thought on reasoning models; we only need a label
             "stream": False,
+            "keep_alive": OLLAMA_KEEP_ALIVE,
         }
         request = Request(
             f"{self.ai_service._get_ollama_host()}/api/chat",

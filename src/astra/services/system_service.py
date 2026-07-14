@@ -1,4 +1,5 @@
 import platform
+import plistlib
 import shutil
 import subprocess
 import webbrowser
@@ -8,7 +9,7 @@ import tempfile
 from difflib import SequenceMatcher
 from urllib.parse import quote_plus, urlparse
 
-from .app_discovery import find_app, search_apps
+from .app_discovery import APP_DIRECTORIES, find_app, search_apps
 from ..config.settings import MAC_APPS, SEARCH_ENGINES, SITES, BASE_DIR
 from pathlib import Path
 
@@ -164,8 +165,81 @@ def open_app(app_key):
             )
         return _reply(f"I could not find an app called '{app_key}' installed on this Mac.", ok=False)
 
-    subprocess.Popen(["open", "-a", app_name])
+    try:
+        result = subprocess.run(
+            ["open", "-a", app_name], capture_output=True, text=True, timeout=10
+        )
+    except Exception as error:
+        return _reply(f"Could not open {app_name}: {error}", ok=False)
+
+    if result.returncode != 0:
+        # `open` hands the launch request off to launchd and reports failures (app not
+        # found, damaged bundle, etc.) via a non-zero exit code and stderr - Popen alone
+        # never surfaced this, so a broken launch was silently reported as a success.
+        detail = (result.stderr or "").strip() or "unknown error"
+        return _reply(f"Could not open {app_name}: {detail}", ok=False)
+
     return _reply(f"Opening {app_name}.", action="open_app")
+
+
+def _default_browser_bundle_id():
+    plist_path = Path.home() / "Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
+    try:
+        with open(plist_path, "rb") as handle:
+            data = plistlib.load(handle)
+    except Exception:
+        return None
+    for handler in data.get("LSHandlers", []):
+        if handler.get("LSHandlerURLScheme") == "http":
+            return handler.get("LSHandlerRoleAll")
+    return None
+
+
+def _app_name_for_bundle_id(bundle_id):
+    if not bundle_id:
+        return None
+    target = bundle_id.lower()
+    for directory in APP_DIRECTORIES:
+        try:
+            entries = os.listdir(directory)
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.endswith(".app"):
+                continue
+            try:
+                with open(os.path.join(directory, entry, "Contents", "Info.plist"), "rb") as handle:
+                    info = plistlib.load(handle)
+            except Exception:
+                continue
+            if (info.get("CFBundleIdentifier") or "").lower() == target:
+                return entry[: -len(".app")]
+    return None
+
+
+def open_browser():
+    if platform.system() != "Darwin":
+        return _reply("Opening the browser is currently configured for macOS only.", ok=False)
+
+    app_name = _app_name_for_bundle_id(_default_browser_bundle_id())
+    if app_name:
+        # Delegates to open_app(), which already handles the "already running - bring
+        # to front" vs. "opening fresh" distinction the same way for any named app.
+        return open_app(app_name)
+
+    # Could not resolve which app is the default browser (unusual, but don't just fail -
+    # "open" with a URL always launches/activates the real default browser regardless of
+    # its name, we just lose the nicer "X is already open" phrasing in this fallback).
+    try:
+        result = subprocess.run(
+            ["open", "http://"], capture_output=True, text=True, timeout=10
+        )
+    except Exception as error:
+        return _reply(f"Could not open your default browser: {error}", ok=False)
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip() or "unknown error"
+        return _reply(f"Could not open your default browser: {detail}", ok=False)
+    return _reply("Opening your default browser.", action="open_app")
 
 
 def open_site(site_key):
@@ -209,6 +283,15 @@ def _battery_status():
         return None
     charging = "charging" in output and "discharging" not in output
     return f"{match.group(1)}% battery{' (charging)' if charging else ''}"
+
+
+def get_battery_status():
+    battery = _battery_status()
+    if not battery:
+        if platform.system() != "Darwin":
+            return _reply("Battery info is only available on macOS.", ok=False)
+        return _reply("I could not find a battery on this Mac (likely a desktop).", ok=False)
+    return _reply(battery.capitalize() + ".")
 
 
 def _disk_free_space():
