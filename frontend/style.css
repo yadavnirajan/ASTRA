@@ -11,6 +11,27 @@ body {
 
 .main-stage {
   min-width: 0;
+  position: relative;
+}
+
+.main-stage-back-btn {
+  /* fixed, not absolute - anchored to the viewport itself, not to .main-stage's
+     scroll position, so it stays put in the same corner instead of drifting as
+     the page scrolls. left offset = the sidebar's 300px column width (see
+     .app-shell's grid-template-columns) + the same 18px gutter used on top, so it
+     sits in the corner of the main stage, not behind/under the sidebar. */
+  position: fixed;
+  top: 18px;
+  left: 318px;
+  z-index: 5;
+}
+
+/* The full-height "Listening" view shouldn't need to scroll at all - Bootstrap's
+   .mb-4 utility on #SiriWave adds bottom margin on top of the inner 100vh div,
+   pushing total page height just past the viewport and creating a sliver of
+   unwanted scroll. */
+#SiriWave {
+  margin-bottom: 0 !important;
 }
 
 .chat-sidebar {
@@ -59,6 +80,58 @@ body {
   height: 36px;
   justify-content: center;
   width: 36px;
+}
+
+.toggle-switch {
+  display: inline-block;
+  position: relative;
+  width: 42px;
+  height: 24px;
+}
+
+.toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-slider {
+  position: absolute;
+  cursor: pointer;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 215, 0, 0.28);
+  border-radius: 999px;
+  transition: background 0.2s ease;
+}
+
+.toggle-slider::before {
+  content: "";
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  left: 3px;
+  bottom: 2px;
+  background: #ffffff;
+  border-radius: 50%;
+  transition: transform 0.2s ease;
+}
+
+.toggle-switch input:checked + .toggle-slider {
+  background: #FFD700;
+  border-color: #FFD700;
+}
+
+.toggle-switch input:checked + .toggle-slider::before {
+  transform: translateX(18px);
+}
+
+.toggle-switch input:focus-visible + .toggle-slider {
+  outline: 2px solid #FFD700;
+  outline-offset: 2px;
 }
 
 .mainWrap {

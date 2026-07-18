@@ -51,6 +51,20 @@ class OpenAppDynamicDiscoveryTests(unittest.TestCase):
         self.assertIn("Calculator", response["message"])
         self.assertIn("Unable to find application", response["message"])
 
+    @patch("astra.services.system_service.subprocess.run")
+    def test_open_camera_resolves_to_photo_booth(self, mock_run):
+        # Regression test: macOS has no app literally named "Camera" - it's "Photo
+        # Booth" - so this was falling through to fuzzy matching, finding nothing
+        # close enough, and suggesting unrelated apps instead of opening anything.
+        mock_run.return_value.returncode = 0
+        with patch("astra.services.system_service.find_app") as mock_find_app:
+            response = ss.open_app("camera")
+            mock_find_app.assert_not_called()
+        mock_run.assert_called_once_with(
+            ["open", "-a", "Photo Booth"], capture_output=True, text=True, timeout=10
+        )
+        self.assertTrue(response["ok"])
+
     @patch("astra.services.system_service.find_app", return_value=None)
     @patch("astra.services.system_service.search_apps", return_value=["Codex", "Claude"])
     def test_open_app_not_found_suggests_alternatives(self, mock_search, mock_find_app):

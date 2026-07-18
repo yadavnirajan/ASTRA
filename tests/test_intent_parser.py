@@ -52,6 +52,15 @@ class IntentParserTests(unittest.TestCase):
                 self.assertEqual(result["intent"], "open_app")
                 self.assertEqual(result["target"], target)
 
+    def test_open_camera_resolves_to_photo_booth(self):
+        # Regression test: macOS has no app literally named "Camera" - it's "Photo
+        # Booth" - so "open camera" was falling through to fuzzy app-name matching,
+        # finding nothing close enough, and suggesting unrelated apps (Calendar,
+        # Games, Numbers) instead of opening anything.
+        result = self.parser.parse("open camera")
+        self.assertEqual(result["intent"], "open_app")
+        self.assertEqual(result["target"], "camera")
+
     def test_parses_time_request(self):
         result = self.parser.parse("what time is it")
         self.assertEqual(result["intent"], "time")
@@ -89,6 +98,52 @@ class IntentParserTests(unittest.TestCase):
         for v in variants:
             with self.subTest(variant=v):
                 self.assertEqual(self.parser.parse(v)["intent"], "wellbeing")
+
+    def test_what_are_you_doing_is_distinct_from_identity(self):
+        # Regression test: "what are you doing" was falling through to the NLU
+        # classifier (not an exact identity_terms match), which misclassified it as
+        # "identity" on the surface similarity of "what are you ___" - confirmed live,
+        # answered "I am Astra, a desktop voice assistant..." instead of describing
+        # its current activity.
+        variants = ["what are you doing", "what are you doing?", "what're you doing", "whatcha doing", "what are you up to"]
+        for v in variants:
+            with self.subTest(variant=v):
+                self.assertEqual(self.parser.parse(v)["intent"], "activity_status")
+
+    def test_restart_my_mac_is_power_action(self):
+        # Regression test: "restart my mac" (a very natural phrasing) wasn't in
+        # restart_terms - only bare "restart"/"restart computer" were - so it fell
+        # through to the NLU classifier instead of resolving deterministically.
+        variants = ["restart my mac", "restart the mac", "reboot my mac"]
+        for v in variants:
+            with self.subTest(variant=v):
+                result = self.parser.parse(v)
+                self.assertEqual(result["intent"], "power_action")
+                self.assertEqual(result["target"], "restart")
+
+    def test_forget_everything_clears_chat(self):
+        # Regression test: "forget everything" wasn't in clear_terms and fell through
+        # to the NLU classifier, which misclassified it as "system" (a general
+        # computer-info question) instead of clearing the conversation.
+        variants = ["forget everything", "forget this conversation", "forget our conversation"]
+        for v in variants:
+            with self.subTest(variant=v):
+                self.assertEqual(self.parser.parse(v)["intent"], "clear_chat")
+
+    def test_are_you_listening_is_distinct_from_wellbeing(self):
+        # Regression test: "are you listening" was falling through to the NLU
+        # classifier (not literal wellbeing phrasing like "how are you"/"are you okay"),
+        # which misclassified it as "wellbeing" on the surface similarity of "are you
+        # ___" - confirmed live, answered with a check-in reply instead of confirming
+        # it was actually listening.
+        variants = ["are you listening", "are you there", "can you hear me", "are you awake"]
+        for v in variants:
+            with self.subTest(variant=v):
+                result = self.parser.parse(v)
+                self.assertEqual(result["intent"], "listening_check")
+
+        # must not be swallowed by the wellbeing exact-match check
+        self.assertEqual(self.parser.parse("are you okay")["intent"], "wellbeing")
 
     def test_battery_questions_get_dedicated_battery_intent(self):
         # Regression test: the NLU classifier reliably (100% reproducible) confused battery
@@ -170,6 +225,22 @@ class IntentParserTests(unittest.TestCase):
         self.assertEqual(result["intent"], "open_settings_pane")
         self.assertEqual(result["target"], "bluetooth")
 
+    def test_wifi_pane_accepts_hyphenated_spelling(self):
+        # Regression test: "wi-fi" (with hyphen) wasn't recognized by the pane regex
+        # (only "wifi" was) - "close wi-fi settings" fell through to the generic
+        # close-app catch-all instead, which is ALSO deterministic, so it never got a
+        # chance to reach the NLU fallback either - it just tried (and failed) to quit
+        # a literal app named "wi-fi settings" instead of System Settings. Confirmed
+        # live. "open wi-fi settings" happened to work by luck (fell through to NLU,
+        # which guessed correctly) but must work deterministically too.
+        result = self.parser.parse("close wi-fi settings")
+        self.assertEqual(result["intent"], "quit_app")
+        self.assertEqual(result["target"], "system settings")
+
+        result = self.parser.parse("open wi-fi settings")
+        self.assertEqual(result["intent"], "open_settings_pane")
+        self.assertEqual(result["target"], "wifi")
+
     def test_play_song_trigger_phrases(self):
         variants = [
             "play a song", "can you play a song for me", "play music",
@@ -241,6 +312,45 @@ class IntentParserTests(unittest.TestCase):
             with self.subTest(variant=text):
                 result = self.parser.parse(text)
                 self.assertEqual(result["intent"], "exit_fullscreen")
+                self.assertIsNone(result["target"])
+
+    def test_fullscreen_no_space_accepts_a_named_app(self):
+        # Regression test: "full screen chrome" (with a space) worked, but the equally
+        # common one-word spelling "fullscreen chrome" wasn't matched by the maximize
+        # regex (it only accepted "full screen" as two words when a target followed)
+        # and fell through to chat instead.
+        result = self.parser.parse("fullscreen safari")
+        self.assertEqual(result["intent"], "maximize_window")
+        self.assertEqual(result["target"], "safari")
+
+    def test_exit_fullscreen_accepts_a_named_app(self):
+        # Regression test: "exit full screen on safari" was falling through to the
+        # NLU classifier (no deterministic match existed for a targeted phrasing at
+        # all), which unreliably dropped the target - reproduced live, where the
+        # command ended up targeting "whatever's frontmost" instead of Safari
+        # specifically, and silently no-op'd. Must resolve deterministically.
+        cases = {
+            "exit full screen on safari": "safari",
+            "exit full screen safari": "safari",
+            "exit full screen for safari": "safari",
+            "unmaximize safari": "safari",
+            "unmaximise chrome": "chrome",
+        }
+        for text, expected_target in cases.items():
+            with self.subTest(variant=text):
+                result = self.parser.parse(text)
+                self.assertEqual(result["intent"], "exit_fullscreen")
+                self.assertEqual(result["target"], expected_target)
+
+        # filler phrasing ("this window") must not be treated as a literal app name
+        result = self.parser.parse("exit full screen this window")
+        self.assertEqual(result["intent"], "exit_fullscreen")
+        self.assertIsNone(result["target"])
+
+    def test_maximize_and_minimize_accept_on_for_connectors(self):
+        self.assertEqual(self.parser.parse("maximize on chrome")["target"], "chrome")
+        self.assertEqual(self.parser.parse("full screen on safari")["target"], "safari")
+        self.assertEqual(self.parser.parse("minimize on photos")["target"], "photos")
 
     def test_close_window_is_distinct_from_close_folder_and_quit_app(self):
         for text in ["close this window", "close the window", "close window"]:
@@ -261,11 +371,49 @@ class IntentParserTests(unittest.TestCase):
         self.assertEqual(result["intent"], "open_app")
         self.assertEqual(result["target"], "chrome")
 
+    def test_switch_me_to_app_phrasing(self):
+        # Regression test: "switch me to the vs code" fell through to the NLU
+        # classifier (only the literal "switch to X" prefix was deterministically
+        # handled, not "switch me/us to X") and got misclassified as the generic
+        # switch_app (Cmd+Tab) intent instead of activating the named app - confirmed
+        # live.
+        cases = {
+            "switch me to the vs code": "vscode",
+            "switch me to vs code": "vscode",
+            "switch us to safari": "safari",
+            "switch to the vs code": "vscode",
+        }
+        for text, expected_target in cases.items():
+            with self.subTest(variant=text):
+                result = self.parser.parse(text)
+                self.assertEqual(result["intent"], "open_app")
+                self.assertEqual(result["target"], expected_target)
+
+        # "next app" phrasing must still trigger the generic app-cycling behavior,
+        # not try to open a literal app named "next app"
+        for text in ["switch me to next app", "switch us to next app"]:
+            with self.subTest(variant=text):
+                self.assertEqual(self.parser.parse(text)["intent"], "switch_app")
+
     def test_media_control_phrases(self):
         cases = {
-            "pause": "playpause", "play": "playpause", "resume": "playpause",
-            "next song": "next", "skip": "next", "next track": "next",
+            "pause": "pause", "pause it": "pause", "stop it": "pause",
+            "play": "play", "resume": "play", "play it": "play",
+            "next song": "next", "next track": "next", "skip track": "next",
             "previous song": "previous", "previous track": "previous",
+            # "play next song" etc. previously fell through to the LLM classifier
+            # (since it doesn't exact-match "next song"), which sometimes
+            # misclassified it as play_song and played a random/unrelated track.
+            "play next song": "next", "play next track": "next", "play next music": "next",
+            "play the next song": "next", "play the next track": "next",
+            "play previous song": "previous", "play previous track": "previous",
+            "play previous music": "previous", "play the previous track": "previous",
+            # "resume/play THE music" (definite article - referring to something
+            # already playing, e.g. a paused YouTube video) previously fell through
+            # to the LLM classifier and wasn't reliably resuming playback.
+            "resume the music": "play", "resume the video": "play", "resume the song": "play",
+            "play the music": "play", "play the song": "play", "play the video": "play",
+            "continue the music": "play", "continue the video": "play",
         }
         for text, expected_target in cases.items():
             with self.subTest(variant=text):
@@ -273,10 +421,99 @@ class IntentParserTests(unittest.TestCase):
                 self.assertEqual(result["intent"], "media_control")
                 self.assertEqual(result["target"], expected_target)
 
-        # regression guard: "play a song"/"play music" must still open something new,
-        # not be swallowed by media_control's bare "play"
+        # regression guard: "play a song"/"play music" must still open something new
+        # (indefinite article - nothing specific in mind), not be swallowed by
+        # media_control's "play the ..." phrasing.
         self.assertEqual(self.parser.parse("play a song")["intent"], "play_song")
-        self.assertEqual(self.parser.parse("play music")["intent"], "play_song")
+
+    def test_skip_ad_phrases(self):
+        # Bare "skip" now targets the video-ad skip button, not next-track - "skip
+        # track"/"next song" still cover advancing to the next song (see above).
+        cases = ["skip", "skip ad", "skip the ad", "click skip", "click on skip", "press skip"]
+        for text in cases:
+            with self.subTest(variant=text):
+                self.assertEqual(self.parser.parse(text)["intent"], "skip_ad")
+
+    def test_desktop_and_spaces_phrases(self):
+        cases = {
+            "show desktop": "show_desktop", "take me to the desktop": "show_desktop",
+            "minimize all windows": "show_desktop", "minimize all tabs": "show_desktop",
+            # British spelling ("minimise", used elsewhere in this parser) and singular
+            # "window"/"tab" - confirmed live these fell through to the "minimize <app>"
+            # regex and were misread as a literal app named "all window"/"all tabs".
+            "minimise all windows": "show_desktop", "minimise all tabs": "show_desktop",
+            "minimise all window": "show_desktop", "minimise all tab": "show_desktop",
+            "minimize all window": "show_desktop", "minimize all tab": "show_desktop",
+            "open spotlight": "open_spotlight", "spotlight search": "open_spotlight",
+            "mission control": "mission_control", "show all windows": "mission_control",
+            "open launchpad": "open_launchpad", "launchpad": "open_launchpad",
+            # Regression test: "close launchpad" previously fell through to the
+            # generic "close <app>" pattern -> quit_app("launchpad"), which fails
+            # since Launchpad/Spotlight/Mission Control are toggle overlays, not
+            # apps with a literal name to quit - confirmed live it suggested
+            # unrelated apps instead of just dismissing the overlay.
+            "close spotlight": "close_spotlight", "dismiss spotlight": "close_spotlight",
+            "close mission control": "close_mission_control",
+            "close launchpad": "close_launchpad", "dismiss launchpad": "close_launchpad",
+            "hide other apps": "hide_others", "hide others": "hide_others",
+            "hide this app": "hide_app", "hide window": "hide_app",
+            "new finder window": "new_finder_window", "open a new finder window": "new_finder_window",
+        }
+        for text, expected_intent in cases.items():
+            with self.subTest(variant=text):
+                self.assertEqual(self.parser.parse(text)["intent"], expected_intent)
+
+    def test_switch_space_phrases(self):
+        cases = {
+            "next desktop": "next", "next space": "next", "switch to next desktop": "next",
+            "previous desktop": "previous", "previous space": "previous", "last desktop": "previous",
+        }
+        for text, expected_target in cases.items():
+            with self.subTest(variant=text):
+                result = self.parser.parse(text)
+                self.assertEqual(result["intent"], "switch_space")
+                self.assertEqual(result["target"], expected_target)
+
+    def test_force_quit_extracts_app_name(self):
+        result = self.parser.parse("force quit photos")
+        self.assertEqual(result["intent"], "force_quit")
+        self.assertEqual(result["target"], "photos")
+
+        result = self.parser.parse("force close safari")
+        self.assertEqual(result["intent"], "force_quit")
+        self.assertEqual(result["target"], "safari")
+
+        # regression guard: must not collide with the existing graceful quit_app path
+        self.assertEqual(self.parser.parse("quit photos")["intent"], "quit_app")
+        self.assertEqual(self.parser.parse("close photos")["intent"], "quit_app")
+
+    def test_summarize_screen_phrases(self):
+        cases = [
+            "what's on my screen", "whats on my screen", "what is on my screen",
+            "summarize my screen", "summarize what's on my screen", "describe my screen",
+            "what am i looking at",
+        ]
+        for text in cases:
+            with self.subTest(variant=text):
+                result = self.parser.parse(text)
+                self.assertEqual(result["intent"], "summarize_screen")
+                self.assertNotIn("target", result)
+
+        # regression guard: naming an actual file must still resolve to summarize_file,
+        # not be swallowed by the screen-summary check.
+        result = self.parser.parse("summarize report.pdf")
+        self.assertEqual(result["intent"], "summarize_file")
+        self.assertEqual(result["target"], "report.pdf")
+
+    def test_summarize_screen_with_trailing_question_mark(self):
+        # Regression test: the screen_summary_terms check compared against `normalized`
+        # (which still has trailing punctuation) instead of `no_trailing_punct` (used by
+        # every other exact-match intent check in this file) - "what's on my screen?"
+        # with the natural trailing "?" fell through to chat instead of matching.
+        for text in ["what's on my screen?", "what is on my screen?", "summarize my screen?"]:
+            with self.subTest(variant=text):
+                result = self.parser.parse(text)
+                self.assertEqual(result["intent"], "summarize_screen")
 
     def test_type_text_dictation(self):
         cases = {
@@ -310,6 +547,30 @@ class IntentParserTests(unittest.TestCase):
         result = self.parser.parse("dim the screen")
         self.assertEqual(result["intent"], "brightness")
         self.assertEqual(result["target"], "down")
+
+    def test_volume_status_phrases_get_dedicated_intent(self):
+        # Regression test: "what is the volume percentage" had no deterministic match
+        # at all (only set/adjust phrasing was handled), so it fell to the NLU
+        # classifier, which misclassified it as a battery question - confirmed live.
+        # "percentage" superficially pattern-matches "what is the battery percentage"
+        # even though neither phrase mentions the other's subject.
+        variants = [
+            "what is the volume percentage", "what is the volume", "how loud is it",
+            "current volume", "volume status", "check the volume",
+        ]
+        for text in variants:
+            with self.subTest(variant=text):
+                result = self.parser.parse(text)
+                self.assertEqual(result["intent"], "volume_status")
+
+    def test_volume_status_not_swallowed_by_battery_check(self):
+        result = self.parser.parse("what is the volume percentage")
+        self.assertNotEqual(result["intent"], "battery")
+
+    def test_volume_set_commands_still_use_volume_intent_not_status(self):
+        for text in ["volume up", "volume down", "mute", "volume to 50"]:
+            with self.subTest(variant=text):
+                self.assertEqual(self.parser.parse(text)["intent"], "volume")
 
 
 if __name__ == "__main__":

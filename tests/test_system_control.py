@@ -34,11 +34,22 @@ class VolumeTests(unittest.TestCase):
         self.assertIn("Unmuted", response["message"])
 
     @patch("astra.services.system_control._require_macos", return_value=None)
-    @patch("astra.services.system_control._get_current_volume", return_value=40)
-    @patch("astra.services.system_control._run")
-    def test_handle_volume_up_adjusts_relative_to_current(self, mock_run, mock_get, mock_macos):
+    @patch("astra.services.system_control._post_media_key")
+    def test_handle_volume_up_posts_sound_up_media_key(self, mock_post, mock_macos):
+        # Posting the genuine NX_KEYTYPE_SOUND_UP media-key event (not AppleScript's
+        # "set volume") is what triggers macOS's native on-screen volume HUD - matches
+        # the same fix already applied to brightness, but via a real hardware-key
+        # event instead of a System Events keycode (that family doesn't cover this).
         response = sc.handle_volume("up")
-        self.assertIn("50 percent", response["message"])
+        self.assertTrue(response["ok"])
+        mock_post.assert_called_once_with(sc._NX_KEYTYPE_SOUND_UP)
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._post_media_key")
+    def test_handle_volume_down_posts_sound_down_media_key(self, mock_post, mock_macos):
+        response = sc.handle_volume("down")
+        self.assertTrue(response["ok"])
+        mock_post.assert_called_once_with(sc._NX_KEYTYPE_SOUND_DOWN)
 
     def test_handle_volume_empty_is_rejected(self):
         response = sc.handle_volume("")
@@ -47,6 +58,24 @@ class VolumeTests(unittest.TestCase):
     def test_handle_volume_unrecognized_is_rejected(self):
         response = sc.handle_volume("purple")
         self.assertFalse(response["ok"])
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control.subprocess.run")
+    def test_get_volume_status_reports_current_level(self, mock_run, mock_macos):
+        mock_run.return_value.stdout = "output volume:65, input volume:27, alert volume:100, output muted:false"
+        response = sc.get_volume_status()
+        self.assertTrue(response["ok"])
+        self.assertIn("65 percent", response["message"])
+        self.assertNotIn("battery", response["message"].lower())
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control.subprocess.run")
+    def test_get_volume_status_reports_muted_state(self, mock_run, mock_macos):
+        mock_run.return_value.stdout = "output volume:65, input volume:27, alert volume:100, output muted:true"
+        response = sc.get_volume_status()
+        self.assertTrue(response["ok"])
+        self.assertIn("muted", response["message"].lower())
+        self.assertIn("65 percent", response["message"])
 
 
 class DestructiveActionTests(unittest.TestCase):
@@ -93,6 +122,53 @@ class AppAndSettingsTests(unittest.TestCase):
             response = sc.quit_app("not_a_real_app")
             self.assertFalse(response["ok"])
             mock_run.assert_not_called()
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._running_process_names", return_value=["Finder", "Safari"])
+    @patch("astra.services.system_control._run", side_effect=Exception("osascript exit 1"))
+    def test_quit_reports_success_when_app_actually_quit_despite_osascript_error(
+        self, mock_run, mock_running, mock_macos
+    ):
+        # Regression test: osascript's `tell application X to quit` can report a
+        # non-zero exit even when the app DID quit - confirmed live with Viber (an
+        # Electron app), where the Apple Event connection drops mid-acknowledgment
+        # as the app exits fast. Must verify the real process list instead of
+        # trusting the reported failure.
+        response = sc.quit_app("calculator")
+        self.assertTrue(response["ok"])
+        self.assertNotIn("Exception", response["message"])
+
+    @patch("astra.services.system_control.time.sleep")
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._running_process_names", return_value=["Finder", "Calculator"])
+    @patch("astra.services.system_control._run", side_effect=Exception("osascript exit 1"))
+    def test_quit_reports_failure_with_clean_message_when_app_still_running(
+        self, mock_run, mock_running, mock_macos, mock_sleep
+    ):
+        response = sc.quit_app("calculator")
+        self.assertFalse(response["ok"])
+        # No raw Python exception text (command list, etc.) leaking into a message
+        # that gets displayed and spoken aloud verbatim.
+        self.assertNotIn("Exception", response["message"])
+        self.assertNotIn("osascript", response["message"])
+
+    @patch("astra.services.system_control.time.sleep")
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch(
+        "astra.services.system_control._running_process_names",
+        side_effect=[["Finder", "Viber"], ["Finder", "Viber"], ["Finder"]],
+    )
+    @patch("astra.services.system_control._run", side_effect=Exception("osascript exit 1"))
+    def test_quit_retries_before_giving_up_on_a_slow_teardown(
+        self, mock_run, mock_running, mock_macos, mock_sleep
+    ):
+        # Regression test: confirmed live that a single immediate process-list check
+        # right after the failed osascript call can still catch the app mid-teardown
+        # (Viber briefly still showed as running) - must poll a few times, not just
+        # check once, before concluding the quit really failed.
+        response = sc.quit_app("viber")
+        self.assertTrue(response["ok"])
+        self.assertEqual(mock_running.call_count, 3)
 
     @patch("astra.services.system_control._require_macos", return_value=None)
     def test_quit_website_explains_it_is_not_an_app(self, mock_macos):
@@ -231,15 +307,16 @@ class WindowManagementTests(unittest.TestCase):
             mock_run.side_effect = [
                 MagicMock(returncode=0, stdout="Finder, Safari, Dock"),  # _match_running_process lookup
                 MagicMock(returncode=0, stdout="true"),  # AXFullScreen get -> currently fullscreen
-                MagicMock(returncode=0, stdout=""),  # AXFullScreen set to false
+                MagicMock(returncode=0, stdout=""),  # activate Safari
+                MagicMock(returncode=0, stdout=""),  # control+command+F keystroke
                 MagicMock(returncode=0, stdout=""),  # AXMinimized set to true
             ]
             response = sc.minimize_window("safari")
             self.assertTrue(response["ok"])
             self.assertIn("Exited full screen and minimized", response["message"])
-            mock_sleep.assert_called_once()
+            self.assertTrue(mock_sleep.called)
             scripts = [call.args[0][2] for call in mock_run.call_args_list]
-            self.assertTrue(any("AXFullScreen" in s and "false" in s for s in scripts))
+            self.assertTrue(any("keystroke" in s and "control down" in s for s in scripts))
             self.assertTrue(any("AXMinimized" in s and "true" in s for s in scripts))
 
     @patch("astra.services.system_control._require_macos", return_value=None)
@@ -270,23 +347,62 @@ class WindowManagementTests(unittest.TestCase):
             self.assertIn("does not have an open window", response["message"])
 
     @patch("astra.services.system_control._require_macos", return_value=None)
-    def test_maximize_sets_fullscreen_true(self, mock_macos):
+    def test_maximize_toggles_via_keystroke_not_attribute_write(self, mock_macos):
+        # Regression test: directly writing the AXFullScreen attribute reported success
+        # (returncode 0, no stderr) without actually triggering the real fullscreen
+        # transition, confirmed live. The real Control+Command+F shortcut reliably
+        # works since it's a genuine input event, not a programmatic state change.
         with patch("astra.services.system_control.subprocess.run") as mock_run:
-            mock_run.return_value.returncode = 0
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout=""),  # _is_astra_frontmost (bare call)
+                MagicMock(returncode=0, stdout="false"),  # AXFullScreen get - not yet fullscreen
+                MagicMock(returncode=0, stdout=""),  # control+command+F keystroke
+            ]
             response = sc.set_fullscreen(None, enabled=True)
             self.assertTrue(response["ok"])
+            self.assertIn("now full screen", response["message"])
             script = mock_run.call_args.args[0][2]
-            self.assertIn("AXFullScreen", script)
-            self.assertIn("to true", script)
+            self.assertIn("keystroke", script)
+            self.assertIn("control down", script)
+            self.assertIn("command down", script)
 
     @patch("astra.services.system_control._require_macos", return_value=None)
-    def test_exit_fullscreen_sets_fullscreen_false(self, mock_macos):
+    def test_exit_fullscreen_toggles_via_keystroke_not_attribute_write(self, mock_macos):
         with patch("astra.services.system_control.subprocess.run") as mock_run:
-            mock_run.return_value.returncode = 0
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout=""),  # _is_astra_frontmost (bare call)
+                MagicMock(returncode=0, stdout="true"),  # AXFullScreen get - currently fullscreen
+                MagicMock(returncode=0, stdout=""),  # control+command+F keystroke
+            ]
             response = sc.set_fullscreen(None, enabled=False)
             self.assertTrue(response["ok"])
             script = mock_run.call_args.args[0][2]
-            self.assertIn("to false", script)
+            self.assertIn("keystroke", script)
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    def test_maximize_noop_when_already_fullscreen(self, mock_macos):
+        with patch("astra.services.system_control.subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stdout = "true"
+            response = sc.set_fullscreen(None, enabled=True)
+            self.assertTrue(response["ok"])
+            self.assertIn("already full screen", response["message"])
+            # every mocked call (the astra-frontmost check and the AXFullScreen read)
+            # returns "true", which never matches a valid keystroke script - so no
+            # keystroke script should appear among the calls that were made.
+            scripts = [call.args[0][2] for call in mock_run.call_args_list]
+            self.assertFalse(any("keystroke" in s for s in scripts))
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    def test_exit_fullscreen_noop_when_not_fullscreen(self, mock_macos):
+        with patch("astra.services.system_control.subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stdout = "false"
+            response = sc.set_fullscreen(None, enabled=False)
+            self.assertTrue(response["ok"])
+            self.assertIn("is not full screen", response["message"])
+            scripts = [call.args[0][2] for call in mock_run.call_args_list]
+            self.assertFalse(any("keystroke" in s for s in scripts))
 
     @patch("astra.services.system_control._require_macos", return_value=None)
     @patch("astra.services.system_control._is_astra_frontmost", return_value=False)
@@ -458,6 +574,62 @@ class BrightnessTests(unittest.TestCase):
         self.assertIn("key code 145", script)
 
 
+class ScreenshotTests(unittest.TestCase):
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    @patch("astra.services.system_control.subprocess.Popen")
+    @patch("astra.services.system_control.Path.exists", return_value=True)
+    def test_screenshot_includes_a_shorter_spoken_alternative(self, mock_exists, mock_popen, mock_run, mock_macos):
+        # A full filesystem path reads awkwardly aloud verbatim - "speech" is a
+        # shorter, spoken-only alternative to the full path shown in the chat message.
+        response = sc.take_screenshot()
+        self.assertTrue(response["ok"])
+        self.assertIn("/Desktop/", response["message"])
+        self.assertEqual(response["speech"], "Saved a screenshot to your Desktop.")
+        self.assertNotIn("/", response["speech"])
+
+
+class CaptureScreenToTempTests(unittest.TestCase):
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_success_returns_temp_png_path(self, mock_run, mock_macos):
+        # tempfile.mkstemp() genuinely creates the file on disk, so _capture_screen's
+        # existence check passes without needing to mock Path.exists globally.
+        path, error = sc.capture_screen_to_temp()
+        try:
+            self.assertIsNone(error)
+            self.assertTrue(path.endswith(".png"))
+            self.assertTrue(Path(path).exists())
+        finally:
+            if path:
+                Path(path).unlink()
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run", side_effect=Exception("screencapture failed"))
+    def test_failure_returns_error_and_cleans_up_temp_file(self, mock_run, mock_macos):
+        created_paths = []
+        original_mkstemp = sc.tempfile.mkstemp
+
+        def spy_mkstemp(*args, **kwargs):
+            result = original_mkstemp(*args, **kwargs)
+            created_paths.append(result[1])
+            return result
+
+        with patch("astra.services.system_control.tempfile.mkstemp", side_effect=spy_mkstemp):
+            path, error = sc.capture_screen_to_temp()
+
+        self.assertIsNone(path)
+        self.assertFalse(error["ok"])
+        self.assertEqual(len(created_paths), 1)
+        self.assertFalse(Path(created_paths[0]).exists())
+
+    @patch("astra.services.system_control.platform.system", return_value="Windows")
+    def test_unsupported_on_non_macos(self, mock_platform):
+        path, error = sc.capture_screen_to_temp()
+        self.assertIsNone(path)
+        self.assertFalse(error["ok"])
+
+
 class ClipboardTests(unittest.TestCase):
     def test_copy_empty_text_rejected(self):
         response = sc.copy_to_clipboard("")
@@ -503,6 +675,32 @@ class NotifyTests(unittest.TestCase):
         mock_run.assert_not_called()
 
 
+class BringToFrontTests(unittest.TestCase):
+    @patch("astra.services.system_control.time.sleep")
+    @patch("astra.services.system_control.platform.system", return_value="Darwin")
+    @patch("astra.services.system_control.subprocess.run")
+    def test_activates_chrome_after_delay(self, mock_run, mock_platform, mock_sleep):
+        sc.bring_astra_to_front(delay=1.5)
+        mock_sleep.assert_called_once_with(1.5)
+        mock_run.assert_called_once()
+        script = mock_run.call_args.args[0][2]
+        self.assertIn('tell application "Google Chrome" to activate', script)
+
+    @patch("astra.services.system_control.time.sleep")
+    @patch("astra.services.system_control.platform.system", return_value="Darwin")
+    @patch("astra.services.system_control.subprocess.run", side_effect=Exception("boom"))
+    def test_swallows_failures(self, mock_run, mock_platform, mock_sleep):
+        sc.bring_astra_to_front()  # must not raise
+
+    @patch("astra.services.system_control.time.sleep")
+    @patch("astra.services.system_control.platform.system", return_value="Windows")
+    @patch("astra.services.system_control.subprocess.run")
+    def test_is_noop_on_non_macos(self, mock_run, mock_platform, mock_sleep):
+        sc.bring_astra_to_front()
+        mock_run.assert_not_called()
+        mock_sleep.assert_not_called()
+
+
 class WakeOverlayTests(unittest.TestCase):
     @patch("astra.services.system_control.platform.system", return_value="Darwin")
     @patch("astra.services.system_control.subprocess.Popen")
@@ -523,6 +721,171 @@ class WakeOverlayTests(unittest.TestCase):
     def test_show_wake_overlay_is_noop_on_non_macos(self, mock_popen, mock_platform):
         sc.show_wake_overlay()
         mock_popen.assert_not_called()
+
+
+class DesktopAndSpacesTests(unittest.TestCase):
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_show_desktop_sends_f11(self, mock_run, mock_macos):
+        response = sc.show_desktop()
+        self.assertTrue(response["ok"])
+        script = mock_run.call_args.args[0][2]
+        self.assertIn("key code 103", script)
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_open_spotlight_sends_cmd_space(self, mock_run, mock_macos):
+        response = sc.open_spotlight()
+        self.assertTrue(response["ok"])
+        script = mock_run.call_args.args[0][2]
+        self.assertIn("key code 49", script)
+        self.assertIn("command down", script)
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_mission_control_sends_control_up(self, mock_run, mock_macos):
+        response = sc.mission_control()
+        self.assertTrue(response["ok"])
+        script = mock_run.call_args.args[0][2]
+        self.assertIn("key code 126", script)
+        self.assertIn("control down", script)
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_open_launchpad_sends_f4(self, mock_run, mock_macos):
+        response = sc.open_launchpad()
+        self.assertTrue(response["ok"])
+        script = mock_run.call_args.args[0][2]
+        self.assertIn("key code 131", script)
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_close_spotlight_sends_escape(self, mock_run, mock_macos):
+        response = sc.close_spotlight()
+        self.assertTrue(response["ok"])
+        script = mock_run.call_args.args[0][2]
+        self.assertIn("key code 53", script)
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_close_mission_control_sends_escape(self, mock_run, mock_macos):
+        response = sc.close_mission_control()
+        self.assertTrue(response["ok"])
+        script = mock_run.call_args.args[0][2]
+        self.assertIn("key code 53", script)
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_close_launchpad_sends_escape(self, mock_run, mock_macos):
+        response = sc.close_launchpad()
+        self.assertTrue(response["ok"])
+        script = mock_run.call_args.args[0][2]
+        self.assertIn("key code 53", script)
+        self.assertIn("Closed Launchpad", response["message"])
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._is_astra_frontmost", return_value=False)
+    @patch("astra.services.system_control._run")
+    def test_hide_app_sends_cmd_h(self, mock_run, mock_frontmost, mock_macos):
+        response = sc.hide_app()
+        self.assertTrue(response["ok"])
+        script = mock_run.call_args.args[0][2]
+        self.assertIn("key code 4", script)
+        self.assertIn("command down", script)
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._is_astra_frontmost", return_value=True)
+    def test_hide_app_refuses_when_astra_is_frontmost(self, mock_frontmost, mock_macos):
+        # Same reasoning as close_window()'s frontmost guard - Cmd+H here would hide
+        # Astra's own window, not whatever app the user actually means.
+        with patch("astra.services.system_control.subprocess.run") as mock_run:
+            response = sc.hide_app()
+            self.assertFalse(response["ok"])
+            mock_run.assert_not_called()
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_hide_others_sends_cmd_option_h(self, mock_run, mock_macos):
+        response = sc.hide_others()
+        self.assertTrue(response["ok"])
+        script = mock_run.call_args.args[0][2]
+        self.assertIn("key code 4", script)
+        self.assertIn("command down, option down", script)
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_switch_space_next_sends_control_right(self, mock_run, mock_macos):
+        response = sc.switch_space("next")
+        self.assertTrue(response["ok"])
+        script = mock_run.call_args.args[0][2]
+        self.assertIn("key code 124", script)
+        self.assertIn("control down", script)
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_switch_space_previous_sends_control_left(self, mock_run, mock_macos):
+        response = sc.switch_space("previous")
+        self.assertTrue(response["ok"])
+        script = mock_run.call_args.args[0][2]
+        self.assertIn("key code 123", script)
+
+
+class NewFinderWindowTests(unittest.TestCase):
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_new_finder_window_creates_and_activates(self, mock_run, mock_macos):
+        response = sc.new_finder_window()
+        self.assertTrue(response["ok"])
+        scripts = [call.args[0][2] for call in mock_run.call_args_list]
+        self.assertTrue(any("make new Finder window" in s for s in scripts))
+        self.assertTrue(any("activate" in s for s in scripts))
+
+
+class ForceQuitTests(unittest.TestCase):
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._match_running_process", return_value="Calculator")
+    @patch("astra.services.system_control._run")
+    def test_force_quit_known_app_kills_by_process_name(self, mock_run, mock_match, mock_macos):
+        response = sc.force_quit("calculator")
+        self.assertTrue(response["ok"])
+        cmd = mock_run.call_args.args[0]
+        self.assertEqual(cmd, ["killall", "-9", "Calculator"])
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    def test_force_quit_unknown_app_rejected_without_shelling_out(self, mock_macos):
+        with patch("astra.services.system_control._run") as mock_run:
+            response = sc.force_quit("not_a_real_app")
+            self.assertFalse(response["ok"])
+            mock_run.assert_not_called()
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._match_running_process", return_value="Calculator")
+    @patch("astra.services.system_control._run", side_effect=Exception("no such process"))
+    def test_force_quit_reports_failure(self, mock_run, mock_match, mock_macos):
+        response = sc.force_quit("calculator")
+        self.assertFalse(response["ok"])
+
+
+class RunShortcutTests(unittest.TestCase):
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run")
+    def test_run_shortcut_invokes_shortcuts_cli_with_name(self, mock_run, mock_macos):
+        response = sc.run_shortcut("Astra DND On")
+        self.assertTrue(response["ok"])
+        mock_run.assert_called_once_with(["shortcuts", "run", "Astra DND On"])
+
+    @patch("astra.services.system_control._require_macos", return_value=None)
+    @patch("astra.services.system_control._run", side_effect=Exception("boom"))
+    def test_run_shortcut_reports_failure(self, mock_run, mock_macos):
+        response = sc.run_shortcut("Astra DND Off")
+        self.assertFalse(response["ok"])
+
+    def test_run_shortcut_unsupported_on_non_macos(self):
+        with patch("astra.services.system_control._require_macos", return_value={"ok": False}):
+            with patch("astra.services.system_control._run") as mock_run:
+                response = sc.run_shortcut("Astra DND On")
+                self.assertFalse(response["ok"])
+                mock_run.assert_not_called()
 
 
 if __name__ == "__main__":

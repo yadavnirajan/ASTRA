@@ -4,6 +4,7 @@ $(document).ready(function () {
     var sendButton = $("#SendBtn");
     var stopButton = $("#StopBtn");
     var micButton = $("#MicBtn");
+    var cancelListenButton = $("#CancelListenBtn");
     var chatButton = $("#ChatBtn");
     var newChatButton = $("#NewChatBtn");
     var chatSidebar = $("#ChatSidebar");
@@ -60,12 +61,29 @@ $(document).ready(function () {
     function showHome() {
         $("#SiriWave").attr("hidden", true);
         $("#oval").attr("hidden", false);
+        cancelListenButton.prop("hidden", true);
     }
 
     function showListening(message) {
         siriMessage.text(message || "Listening");
         $("#oval").attr("hidden", true);
         $("#SiriWave").attr("hidden", false);
+        cancelListenButton.prop("hidden", false);
+    }
+
+    function cancelCommandCapture() {
+        if (commandCaptureWatchdog) {
+            clearTimeout(commandCaptureWatchdog);
+            commandCaptureWatchdog = null;
+        }
+        switchingMode = false;
+        pendingCommandCapture = false;
+        recognitionMode = "idle";
+        if (recognition) {
+            try { recognition.abort(); } catch (e) {}
+        }
+        showHome();
+        startWakeListening();
     }
 
     function clearSuggestions() {
@@ -146,7 +164,7 @@ $(document).ready(function () {
         addMessage("Astra", response.message, response.ok ? "astra-message" : "error-message");
         if (pendingVoiceReply) {
             var afterSpeaking = FOLLOWUP_LISTEN_ACTIONS.has(response.action) ? beginCommandCapture : null;
-            speak(cleanForSpeech(response.message), afterSpeaking);
+            speak(cleanForSpeech(response.speech || response.message), afterSpeaking);
             pendingVoiceReply = false;
         }
     }
@@ -199,7 +217,7 @@ $(document).ready(function () {
         chatHistory.scrollTop(chatHistory[0].scrollHeight);
     }
 
-    function finalizeStreamingReply(message, ok, action) {
+    function finalizeStreamingReply(message, ok, action, speech) {
         if (typingCursor) {
             clearInterval(typingCursor);
             typingCursor = null;
@@ -222,7 +240,10 @@ $(document).ready(function () {
             // done talking instead of falling back to ambient wake-word listening, so
             // the user doesn't have to say "Astra" again just to answer her.
             var afterSpeaking = FOLLOWUP_LISTEN_ACTIONS.has(action) ? beginCommandCapture : null;
-            speak(cleanForSpeech(message), afterSpeaking);
+            // Some replies (e.g. a screenshot's full file path) read awkwardly aloud
+            // verbatim - "speech" is an optional, cleaner spoken-only alternative to
+            // the displayed message text.
+            speak(cleanForSpeech(speech || message), afterSpeaking);
             pendingVoiceReply = false;
         }
     }
@@ -267,6 +288,38 @@ $(document).ready(function () {
         if (window.eel && eel.getAssistantStatus) {
             eel.getAssistantStatus()(function (response) {
                 addMessage("Astra", response.message, response.ok ? "astra-message" : "error-message");
+            });
+        }
+    }
+
+    // Called from Python whenever a background poller (audio_route_service.py's
+    // headphones-connect detection, battery_monitor_service.py's low-battery check,
+    // etc.) wants Astra to say something unprompted. Not a response to anything the
+    // user did, so - unlike finalizeStreamingReply() - this always speaks; it doesn't
+    // depend on the private pendingVoiceReply flag that gates whether a normal
+    // command reply gets spoken aloud.
+    function onProactiveAnnouncement(message) {
+        if (recognitionMode === "command_listening" || ttsSpeaking) {
+            return; // don't interrupt an active interaction - the event is simply not re-announced
+        }
+        addMessage("Astra", message, "astra-message");
+        speak(message, beginCommandCapture);
+    }
+
+    // Called from Python (gesture_service.py, via eel_bridge.py's _on_gesture) after
+    // a hand gesture has already been acted on. Deliberately silent - no speak() call -
+    // gestures are meant for quick, repeated physical control, and the actions
+    // themselves already have their own native feedback (volume/brightness OSD,
+    // screenshot flash, windows visibly hiding). A visible chat log entry stays
+    // transparent without being disruptive.
+    function onGestureAction(message) {
+        addMessage("Astra", message, "astra-message");
+    }
+
+    function refreshStartupSoundToggle() {
+        if (window.eel && eel.getStartupSoundEnabled) {
+            eel.getStartupSoundEnabled()(function (enabled) {
+                $("#startup-sound-toggle").prop("checked", !!enabled);
             });
         }
     }
@@ -764,6 +817,13 @@ $(document).ready(function () {
         }
     });
 
+    cancelListenButton.click(function () {
+        if (window.speechSynthesis) {
+            window.speechSynthesis.cancel();
+        }
+        cancelCommandCapture();
+    });
+
     chatButton.click(function () {
         chatSidebar.toggleClass("is-open");
     });
@@ -785,15 +845,33 @@ $(document).ready(function () {
     startWakeListening();
     loadAssistantStatus();
     loadOllamaModels();
+    refreshStartupSoundToggle();
     speakIntro();
+
+    // Eel launches its app-mode Chrome window via a plain subprocess call, which on
+    // macOS does not automatically steal focus from whatever launched it (a terminal
+    // or IDE) - called from here, as soon as the page is ready, rather than from the
+    // Python side on a blind delay, since this is the actual signal that the window
+    // exists and is ready to be activated.
+    if (window.eel && eel.bringAstraToFront) {
+        eel.bringAstraToFront();
+    }
 
     window.eel = window.eel || {};
     eel.expose(updateStreamingReply);
     eel.expose(finalizeStreamingReply);
     eel.expose(showPathSuggestions);
+    eel.expose(onProactiveAnnouncement);
+    eel.expose(onGestureAction);
 
     $(document).on("change", "#ollama-model-select", function () {
         updateAiModel($(this).val());
+    });
+
+    $(document).on("change", "#startup-sound-toggle", function () {
+        if (window.eel && eel.setStartupSoundEnabled) {
+            eel.setStartupSoundEnabled($(this).is(":checked"));
+        }
     });
 
 });

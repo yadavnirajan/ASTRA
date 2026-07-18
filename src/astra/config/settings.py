@@ -96,6 +96,8 @@ MAC_APPS = {
     "notion": "Notion",
     "figma": "Figma",
     "vlc": "VLC",
+    "camera": "Photo Booth",
+    "photo booth": "Photo Booth",
 }
 
 # Shorthand/synonyms users commonly say, mapped to a canonical SITES/MAC_APPS key.
@@ -158,6 +160,7 @@ SEARCH_ENGINES = {
 }
 
 NOTES_FILE = Path.home() / ".astra" / "notes.txt"
+PREFERENCES_FILE = Path.home() / ".astra" / "preferences.json"
 
 # Extensions that mean "this is a local file", not a domain name, even though it has a dot
 # in it (e.g. "open report.pdf" should not be treated like "open facebook.com").

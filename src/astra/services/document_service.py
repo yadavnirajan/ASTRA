@@ -107,6 +107,23 @@ def summarize_file(query, ai_service):
     )
 
 
+def summarize_screen(ai_service):
+    from .system_control import capture_screen_to_temp
+
+    path, error = capture_screen_to_temp()
+    if error:
+        return error
+
+    try:
+        response = ai_service.describe_image(path)
+    finally:
+        Path(path).unlink(missing_ok=True)
+
+    if not response["ok"]:
+        return response
+    return _reply(response["message"].strip(), action="summarize_screen")
+
+
 def list_folder(query, limit=25):
     p = (query or "").strip()
     if not p or p in {".", "here", "current folder", "current directory"}:
@@ -135,4 +152,10 @@ def list_folder(query, limit=25):
         lines.append(f"- {name}{'/' if is_dir else ''}")
 
     suffix = f"\n...and {len(entries) - limit} more" if len(entries) > limit else ""
-    return _reply(f"Contents of {folder_label}:\n" + "\n".join(lines) + suffix, action="list_folder")
+    count = len(entries)
+    item_word = "item" if count == 1 else "items"
+    return _reply(
+        f"Contents of {folder_label}:\n" + "\n".join(lines) + suffix,
+        action="list_folder",
+        speech=f"{folder_label} has {count} {item_word}. I've listed them in the chat.",
+    )

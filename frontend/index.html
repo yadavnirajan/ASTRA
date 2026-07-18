@@ -40,6 +40,9 @@
         </aside>
 
         <main class="main-stage">
+            <button id="CancelListenBtn" class="sidebar-action main-stage-back-btn" title="Stop listening" hidden>
+                <i class="bi bi-arrow-left"></i>
+            </button>
             <div class="container-fluid">
 
         <section id="oval" class="mb-4">
@@ -131,7 +134,12 @@
                     <div class="modal-body">
                         <div class="setting-row">
                             <span>Startup sound</span>
-                            <span class="setting-value">Enabled</span>
+                            <span class="setting-value">
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="startup-sound-toggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                            </span>
                         </div>
                         <div class="setting-row">
                             <span>Voice mode</span>

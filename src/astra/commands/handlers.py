@@ -5,26 +5,47 @@ import eel
 from ..config.settings import CREATOR_NAME
 from ..services.ai_service import AIService
 from ..services.contacts_service import add_contact, list_contacts, resolve_contact
-from ..services.document_service import list_folder, summarize_file
+from ..services.document_service import list_folder, summarize_file, summarize_screen
 from ..services.email_service import create_draft, send_email
 from ..services.notes_service import add_note, clear_notes, list_notes
-from ..services.music_service import next_track, play_pause, play_song, previous_track
+from ..services.music_service import (
+    next_track,
+    pause_media,
+    play_pause,
+    play_song,
+    previous_track,
+    resume_media,
+    skip_ad,
+)
 from ..services.reminder_service import add_reminder, cancel_reminder, list_reminders
 from ..services.system_control import (
     adjust_brightness,
     close_folder,
+    close_launchpad,
+    close_mission_control,
+    close_spotlight,
     close_window,
     copy_to_clipboard,
     empty_trash,
+    force_quit,
+    get_volume_status,
     handle_volume,
+    hide_app,
+    hide_others,
     lock_screen,
     minimize_window,
+    mission_control,
+    new_finder_window,
+    open_launchpad,
     open_settings_pane,
+    open_spotlight,
     power_action,
     press_key,
     quit_app,
     set_fullscreen,
+    show_desktop,
     sleep_display,
+    switch_space,
     switch_to_next_app,
     take_screenshot,
     type_text,
@@ -35,7 +56,7 @@ from .intent_engine import IntentEngine
 
 class CommandHandler:
     # Intents that mutate/destroy state and must be confirmed before running for real.
-    CONFIRMATION_INTENTS = {"power_action", "empty_trash", "note_clear", "send_email"}
+    CONFIRMATION_INTENTS = {"power_action", "empty_trash", "note_clear", "send_email", "force_quit"}
     CONFIRMATION_DESCRIPTIONS = {
         "power_action": {
             "restart": "restart this computer",
@@ -47,6 +68,9 @@ class CommandHandler:
         "send_email": lambda parsed: (
             f"send an email to {parsed.get('target')} with subject "
             f"'{parsed.get('email_subject') or '(no subject)'}'"
+        ),
+        "force_quit": lambda parsed: (
+            f"force quit {parsed.get('target')} (any unsaved work will be lost)"
         ),
     }
     YES_WORDS = {"yes", "y", "yeah", "yep", "confirm", "do it", "go ahead", "sure", "ok", "okay"}
@@ -67,7 +91,9 @@ class CommandHandler:
     def _emit_stream_response(self, response, intent):
         if intent != "copy_last_reply":
             self.last_message = response.get("message")
-        eel.finalizeStreamingReply(response["message"], response.get("ok", True), response.get("action"))
+        eel.finalizeStreamingReply(
+            response["message"], response.get("ok", True), response.get("action"), response.get("speech")
+        )
         if response.get("action") == "search_results":
             eel.showPathSuggestions(response.get("suggestions", []))
 
@@ -124,6 +150,8 @@ class CommandHandler:
                     ok=False,
                 )
             return send_email(to, pending.get("email_subject"), pending.get("email_body"))
+        if intent == "force_quit":
+            return force_quit(target)
         return self._reply("I do not have anything pending to confirm.", ok=False)
 
     def _dispatch_intent(self, parsed, now):
@@ -131,11 +159,14 @@ class CommandHandler:
 
         if intent == "help":
             return self._reply(
-                "Try: time, date, system, open youtube, open calculator, volume up, take a "
-                "screenshot, note <text>, remind me to <task> at <time>, show my reminders, "
-                "summarize <file>, list files in <folder>, search google for <query>, "
-                "add contact <name> as <email>, email <name> saying <message>, clear chat, "
-                "or ask me anything."
+                "Try: time, date, system, battery, volume up, brightness up, take a screenshot, "
+                "open youtube, open calculator, switch to chrome, minimize/maximize/close a window, "
+                "pause/play/next track, skip ad, type <text>, press enter, note <text>, remind me to <task> at "
+                "<time>, show my reminders, summarize <file>, what's on my screen, list files in <folder>, "
+                "search google for <query>, play a song, add contact <name> as <email>, email <name> saying "
+                "<message>, clear chat, show desktop, open spotlight, mission control, open launchpad, "
+                "hide this app, hide other apps, next/previous desktop, new finder window, force quit "
+                "<app>, or ask me anything."
             )
         if intent == "status":
             return self.ai_service.get_status()
@@ -145,12 +176,16 @@ class CommandHandler:
             return self._reply(
                 f"I am Astra, a desktop voice assistant for task automation and productivity, built by {CREATOR_NAME}."
             )
+        if intent == "activity_status":
+            return self._reply("Just here, ready whenever you need me. What can I help with?")
         if intent == "wellbeing":
             return self._reply("I'm doing great, thanks for asking! How can I help you today?")
+        if intent == "listening_check":
+            return self._reply("Yes, I'm listening. Go ahead.")
         if intent == "switch_provider":
             return self.ai_service.set_provider(parsed["target"])
         if intent == "greeting":
-            return self._reply("Hello. I am ready.")
+            return self._reply("Hello! How can I help you today?")
         if intent == "time":
             return self._reply(f"The time is {now.strftime('%I:%M %p')}.")
         if intent == "date":
@@ -185,6 +220,8 @@ class CommandHandler:
             return open_app(parsed.get("target"))
         if intent == "volume":
             return handle_volume(parsed.get("target"))
+        if intent == "volume_status":
+            return get_volume_status()
         if intent == "screenshot":
             return take_screenshot()
         if intent == "lock_screen":
@@ -216,13 +253,41 @@ class CommandHandler:
             return close_window()
         if intent == "switch_app":
             return switch_to_next_app()
+        if intent == "show_desktop":
+            return show_desktop()
+        if intent == "open_spotlight":
+            return open_spotlight()
+        if intent == "close_spotlight":
+            return close_spotlight()
+        if intent == "mission_control":
+            return mission_control()
+        if intent == "close_mission_control":
+            return close_mission_control()
+        if intent == "open_launchpad":
+            return open_launchpad()
+        if intent == "close_launchpad":
+            return close_launchpad()
+        if intent == "hide_app":
+            return hide_app()
+        if intent == "hide_others":
+            return hide_others()
+        if intent == "switch_space":
+            return switch_space(parsed.get("target"))
+        if intent == "new_finder_window":
+            return new_finder_window()
         if intent == "media_control":
             action = parsed.get("target")
             if action == "next":
                 return next_track()
             if action == "previous":
                 return previous_track()
+            if action == "pause":
+                return pause_media()
+            if action == "play":
+                return resume_media()
             return play_pause()
+        if intent == "skip_ad":
+            return skip_ad()
         if intent == "type_text":
             return type_text(parsed.get("target"))
         if intent == "keyboard_action":
@@ -233,6 +298,8 @@ class CommandHandler:
             return web_search(parsed.get("target"), parsed.get("engine"))
         if intent == "summarize_file":
             return summarize_file(parsed.get("target"), self.ai_service)
+        if intent == "summarize_screen":
+            return summarize_screen(self.ai_service)
         if intent == "list_folder":
             return list_folder(parsed.get("target"))
         if intent == "contact_add":
@@ -261,6 +328,25 @@ class CommandHandler:
     def stop_generation(self):
         self.ai_service.cancel()
         return self._reply("Stopping.", action="generation_stopped")
+
+    def trigger_headphones_prompt(self, device_name):
+        # Reuses play_song's exact follow-up mechanism (same flag, same "ask_song_name"
+        # action) so "yes"/a song name/"no thanks" as the reply are all already handled
+        # correctly by _resolve_pending_song_request() - no new conversation state needed.
+        self.pending_song_request = True
+        label = device_name or "your headphones"
+        message = f"I noticed you connected {label}. Want me to play something? Just tell me a song."
+        self.last_message = message
+        return self._reply(message, action="ask_song_name")
+
+    def trigger_battery_nudge(self, percent):
+        # Notify-only - actually enabling Low Power Mode requires root (confirmed via
+        # `man pmset`), which would mean an admin-password prompt Astra has never
+        # needed before. No pending state to set up here, unlike the headphones
+        # prompt - just a heads-up, no follow-up reply expected.
+        message = f"Your battery is at {percent} percent. Consider enabling Low Power Mode."
+        self.last_message = message
+        return self._reply(message, action="battery_low")
 
     def process_command(self, command):
         original_text = (command or "").strip()

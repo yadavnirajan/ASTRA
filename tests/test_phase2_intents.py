@@ -77,6 +77,12 @@ class Phase2IntentParserTests(unittest.TestCase):
         self.assertEqual(self.parser.parse("show my notes")["intent"], "note_list")
         self.assertEqual(self.parser.parse("clear notes")["intent"], "note_clear")
 
+    def test_list_my_notes_is_note_list(self):
+        # Regression test: "list my notes" wasn't in note_list_terms (only "list
+        # notes" without "my" was) and fell through to the NLU classifier instead of
+        # resolving deterministically.
+        self.assertEqual(self.parser.parse("list my notes")["intent"], "note_list")
+
     def test_copy_last_reply(self):
         self.assertEqual(self.parser.parse("copy that")["intent"], "copy_last_reply")
 

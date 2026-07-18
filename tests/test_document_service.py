@@ -2,7 +2,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -139,6 +139,63 @@ class ListFolderTests(unittest.TestCase):
 
         response = ds.list_folder("many_files", limit=10)
         self.assertIn("more", response["message"])
+
+    def test_list_folder_includes_a_concise_spoken_summary(self):
+        # A long file listing reads awkwardly aloud verbatim - "speech" is a shorter,
+        # spoken-only alternative pointing to the full listing shown in chat.
+        base = Path(self._tempdir.name) / "downloads"
+        base.mkdir()
+        (base / "report.pdf").write_text("x", encoding="utf-8")
+        (base / "notes.txt").write_text("x", encoding="utf-8")
+
+        response = ds.list_folder("downloads")
+        self.assertIn("2 items", response["speech"])
+        self.assertNotIn("report.pdf", response["speech"])
+        self.assertNotIn("notes.txt", response["speech"])
+
+
+class SummarizeScreenTests(unittest.TestCase):
+    @patch("astra.services.system_control.capture_screen_to_temp")
+    def test_summarize_screen_cleans_up_temp_file_on_success(self, mock_capture):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "screen.png"
+            path.write_bytes(b"fake")
+            mock_capture.return_value = (str(path), None)
+
+            ai_service = MagicMock()
+            ai_service.describe_image.return_value = {"ok": True, "message": "A code editor is open.", "action": "ai_chat"}
+
+            response = ds.summarize_screen(ai_service)
+
+            self.assertTrue(response["ok"])
+            self.assertEqual(response["action"], "summarize_screen")
+            self.assertIn("code editor", response["message"])
+            self.assertFalse(path.exists())
+
+    @patch("astra.services.system_control.capture_screen_to_temp")
+    def test_summarize_screen_cleans_up_temp_file_even_on_ai_failure(self, mock_capture):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "screen.png"
+            path.write_bytes(b"fake")
+            mock_capture.return_value = (str(path), None)
+
+            ai_service = MagicMock()
+            ai_service.describe_image.return_value = {"ok": False, "message": "AI request failed", "action": None}
+
+            response = ds.summarize_screen(ai_service)
+
+            self.assertFalse(response["ok"])
+            self.assertFalse(path.exists())
+
+    @patch("astra.services.system_control.capture_screen_to_temp")
+    def test_summarize_screen_propagates_capture_failure(self, mock_capture):
+        mock_capture.return_value = (None, {"ok": False, "message": "Could not take a screenshot: boom", "action": None})
+        ai_service = MagicMock()
+
+        response = ds.summarize_screen(ai_service)
+
+        self.assertFalse(response["ok"])
+        ai_service.describe_image.assert_not_called()
 
 
 if __name__ == "__main__":

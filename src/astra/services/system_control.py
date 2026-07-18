@@ -1,8 +1,10 @@
 import datetime as dt
+import os
 import platform
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -42,6 +44,25 @@ def notify(message, title="Astra"):
     script = f'display notification "{safe_message}" with title "{safe_title}" sound name "Glass"'
     try:
         subprocess.run(["osascript", "-e", script], check=True, capture_output=True, timeout=10)
+    except Exception as error:
+        _log(f"notify: failed to show notification: {error!r}")
+
+
+def bring_astra_to_front(delay=0):
+    """Eel launches its app-mode Chrome window via a plain subprocess call, which on
+    macOS does not automatically steal focus from whatever launched it (a terminal or
+    IDE) - the app can start up sitting silently behind that window instead of in
+    front. Called from the frontend (eel.bringAstraToFront()) as soon as the page
+    loads, rather than on a blind delay from the Python side - that's the actual
+    signal that the window exists and is ready to be activated, no guessing needed."""
+    if platform.system() != "Darwin":
+        return
+    time.sleep(delay)
+    try:
+        subprocess.run(
+            ["osascript", "-e", 'tell application "Google Chrome" to activate'],
+            capture_output=True, timeout=5,
+        )
     except Exception:
         pass
 
@@ -53,20 +74,42 @@ def show_wake_overlay():
     if platform.system() != "Darwin":
         return
     try:
-        subprocess.Popen([sys.executable, str(_WAKE_OVERLAY_SCRIPT)])
-    except Exception:
-        pass
+        proc = subprocess.Popen([sys.executable, str(_WAKE_OVERLAY_SCRIPT)])
+        _log(f"show_wake_overlay: spawned pid={proc.pid}")
+    except Exception as error:
+        _log(f"show_wake_overlay: failed to spawn: {error!r}")
 
 
-def _get_current_volume():
-    result = subprocess.run(
-        ["osascript", "-e", "output volume of (get volume settings)"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=True,
-    )
-    return int(result.stdout.strip())
+_NX_KEYTYPE_SOUND_UP = 0
+_NX_KEYTYPE_SOUND_DOWN = 1
+
+
+def _post_media_key(key_code):
+    """Post a genuine macOS system-defined media-key event (NX_KEYTYPE_*) via Quartz -
+    the same event type the physical volume/brightness keys send. Confirmed live that
+    AppleScript's `key code`/`set volume` only ever change state directly without
+    producing this real hardware-key event, which is specifically what triggers the
+    native on-screen volume HUD (System Events' `key code` command posts standard HID
+    keycodes, not NX_KEYTYPE consumer keys - the two are different event families)."""
+    import AppKit
+    import Quartz
+
+    def _send(key_down):
+        event = AppKit.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
+            AppKit.NSEventTypeSystemDefined,
+            (0, 0),
+            0xA00 if key_down else 0xB00,
+            0,
+            0,
+            0,
+            8,
+            (key_code << 16) | ((0xA if key_down else 0xB) << 8),
+            -1,
+        )
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, event.CGEvent())
+
+    _send(True)
+    _send(False)
 
 
 def set_volume(level):
@@ -82,12 +125,17 @@ def set_volume(level):
     return _reply(f"Volume set to {level} percent.", action="volume")
 
 
-def adjust_volume(delta):
+def adjust_volume(direction):
+    unsupported = _require_macos("Volume control")
+    if unsupported:
+        return unsupported
+
+    key_code = _NX_KEYTYPE_SOUND_UP if direction == "up" else _NX_KEYTYPE_SOUND_DOWN
     try:
-        current = _get_current_volume()
-    except Exception:
-        current = 50
-    return set_volume(current + delta)
+        _post_media_key(key_code)
+    except Exception as error:
+        return _reply(f"Could not change the volume: {error}", ok=False)
+    return _reply(f"Volume turned {direction}.", action="volume")
 
 
 def mute():
@@ -112,6 +160,30 @@ def unmute():
     return _reply("Unmuted.", action="volume")
 
 
+def get_volume_status():
+    unsupported = _require_macos("Volume control")
+    if unsupported:
+        return unsupported
+    try:
+        result = subprocess.run(
+            ["osascript", "-e", "get volume settings"],
+            capture_output=True, text=True, timeout=10, check=True,
+        )
+    except Exception as error:
+        return _reply(f"Could not check the volume: {error}", ok=False)
+
+    settings = result.stdout.strip()
+    level_match = re.search(r"output volume:(\d+)", settings)
+    muted = "output muted:true" in settings
+    if not level_match:
+        return _reply(f"Could not check the volume: unexpected output {settings!r}", ok=False)
+
+    level = level_match.group(1)
+    if muted:
+        return _reply(f"Volume is muted (was at {level} percent).", action="volume")
+    return _reply(f"Volume is at {level} percent.", action="volume")
+
+
 def handle_volume(raw_target):
     text = (raw_target or "").strip().lower()
     if not text:
@@ -127,9 +199,9 @@ def handle_volume(raw_target):
         return set_volume(int(digits.group(1)))
 
     if any(word in text for word in ("up", "increase", "raise", "louder")):
-        return adjust_volume(10)
+        return adjust_volume("up")
     if any(word in text for word in ("down", "decrease", "lower", "quieter")):
-        return adjust_volume(-10)
+        return adjust_volume("down")
 
     return _reply(f"I did not understand the volume request: {raw_target}", ok=False)
 
@@ -147,14 +219,9 @@ def adjust_brightness(direction):
     return _reply(f"Brightness turned {direction}.", action="brightness")
 
 
-def take_screenshot():
-    unsupported = _require_macos("Screenshots")
-    if unsupported:
-        return unsupported
-
-    filename = f"astra_screenshot_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
-    path = str(Path.home() / "Desktop" / filename)
-
+def _capture_screen(path):
+    """Runs the actual screencapture command to the given path. Returns an error
+    reply, or None on success."""
     try:
         _run(["screencapture", "-x", path], timeout=15)
     except Exception as error:
@@ -166,13 +233,52 @@ def take_screenshot():
             "Check that this app has Screen Recording permission in System Settings.",
             ok=False,
         )
+    return None
+
+
+def capture_screen_to_temp():
+    """Captures the screen to a temp file for programmatic use (e.g. AI vision
+    analysis) - unlike take_screenshot(), no Desktop clutter and no Finder reveal,
+    since the caller doesn't want a kept file, just a look at what's on screen right
+    now. Returns (path, None) on success or (None, error_reply) on failure - the
+    caller owns deleting the file when done."""
+    unsupported = _require_macos("Screenshots")
+    if unsupported:
+        return None, unsupported
+
+    fd, path = tempfile.mkstemp(suffix=".png", prefix="astra_screen_")
+    os.close(fd)
+
+    error = _capture_screen(path)
+    if error:
+        Path(path).unlink(missing_ok=True)
+        return None, error
+    return path, None
+
+
+def take_screenshot():
+    unsupported = _require_macos("Screenshots")
+    if unsupported:
+        return unsupported
+
+    filename = f"astra_screenshot_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+    path = str(Path.home() / "Desktop" / filename)
+
+    error = _capture_screen(path)
+    if error:
+        return error
 
     try:
         subprocess.Popen(["open", "-R", path])
     except Exception:
         pass
 
-    return _reply(f"Saved a screenshot to {path}.", action="screenshot", path=path)
+    return _reply(
+        f"Saved a screenshot to {path}.",
+        action="screenshot",
+        path=path,
+        speech="Saved a screenshot to your Desktop.",
+    )
 
 
 def lock_screen():
@@ -259,8 +365,20 @@ def quit_app(app_key):
 
     try:
         _run(["osascript", "-e", f'tell application "{app_name}" to quit'])
-    except Exception as error:
-        return _reply(f"Could not quit {app_name}: {error}", ok=False)
+    except Exception:
+        # osascript can report a non-zero exit even when the app DID quit
+        # successfully - the Apple Event connection can drop mid-acknowledgment if
+        # the app (especially a fast-exiting Electron app like Viber, confirmed live)
+        # has already torn itself down by the time osascript expects a reply.
+        # Verify the real state instead of trusting the reported failure - but a
+        # single immediate check isn't enough either (confirmed live: Viber was
+        # still mid-teardown right after the failed call and briefly still showed
+        # up as running), so poll a few times over up to ~1.5s before giving up.
+        for _ in range(3):
+            if app_name not in _running_process_names():
+                return _reply(f"Quit {app_name}.", action="quit_app")
+            time.sleep(0.5)
+        return _reply(f"Could not quit {app_name}.", ok=False)
     return _reply(f"Quit {app_name}.", action="quit_app")
 
 
@@ -430,6 +548,30 @@ def _set_window_attribute(clause, display_name, attribute, value, verb):
     return None
 
 
+def _toggle_fullscreen_via_keystroke(display_name):
+    """Toggle full screen with the real macOS shortcut (Control+Command+F) instead of
+    writing the AXFullScreen attribute directly. Confirmed live: a direct attribute
+    write reports success (returncode 0, no stderr) without actually triggering the
+    real fullscreen transition - the same class of issue as the YouTube autoplay bug,
+    where only a genuine input event (not a programmatic state change) reliably works.
+    Returns an error reply, or None on success."""
+    if display_name:
+        safe_name = display_name.replace('"', "'").replace("\\", "")
+        activate = subprocess.run(
+            ["osascript", "-e", f'tell application "{safe_name}" to activate'],
+            capture_output=True, text=True, timeout=10,
+        )
+        _log(f"_toggle_fullscreen_via_keystroke: activate {safe_name!r} -> returncode={activate.returncode}")
+        time.sleep(0.3)
+
+    script = 'tell application "System Events" to keystroke "f" using {control down, command down}'
+    result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=10)
+    _log(f"_toggle_fullscreen_via_keystroke: keystroke -> returncode={result.returncode} stderr={result.stderr.strip()!r}")
+    if result.returncode != 0:
+        return _reply(f"Could not toggle full screen: {(result.stderr or '').strip() or 'unknown error'}", ok=False)
+    return None
+
+
 def minimize_window(app_name=None):
     unsupported = _require_macos("Minimizing windows")
     if unsupported:
@@ -446,7 +588,7 @@ def minimize_window(app_name=None):
     # doing nothing.
     exited_fullscreen = False
     if _get_window_attribute(clause, "AXFullScreen") == "true":
-        error = _set_window_attribute(clause, display_name, "AXFullScreen", "false", "exit full screen for")
+        error = _toggle_fullscreen_via_keystroke(display_name)
         if error:
             return error
         time.sleep(0.6)
@@ -469,11 +611,20 @@ def set_fullscreen(app_name=None, enabled=True):
     clause, display_name, error = _resolve_target_process(app_name, verb, allow_fullscreen_fallback=not enabled)
     if error:
         return error
+    who = display_name or "the window"
 
-    error = _set_window_attribute(clause, display_name, "AXFullScreen", "true" if enabled else "false", verb)
+    desired = "true" if enabled else "false"
+    current = _get_window_attribute(clause, "AXFullScreen")
+    if current == desired:
+        if enabled:
+            return _reply(f"{who} is already full screen.", action="maximize_window")
+        return _reply(f"{who} is not full screen.", action="exit_fullscreen")
+
+    error = _toggle_fullscreen_via_keystroke(display_name)
     if error:
         return error
-    who = display_name or "the window"
+    time.sleep(0.5)
+
     if enabled:
         return _reply(f"{who} is now full screen.", action="maximize_window")
     return _reply(f"Exited full screen for {who}.", action="exit_fullscreen")
@@ -507,6 +658,172 @@ def switch_to_next_app():
     except Exception as error:
         return _reply(f"Could not switch apps: {error}", ok=False)
     return _reply("Switched to the next app.", action="switch_app")
+
+
+def show_desktop():
+    unsupported = _require_macos("Showing the desktop")
+    if unsupported:
+        return unsupported
+    try:
+        _run(["osascript", "-e", 'tell application "System Events" to key code 103'])
+    except Exception as error:
+        return _reply(f"Could not show the desktop: {error}", ok=False)
+    return _reply("Showing the desktop.", action="show_desktop")
+
+
+def open_spotlight():
+    unsupported = _require_macos("Opening Spotlight")
+    if unsupported:
+        return unsupported
+    try:
+        _run(["osascript", "-e", 'tell application "System Events" to key code 49 using {command down}'])
+    except Exception as error:
+        return _reply(f"Could not open Spotlight: {error}", ok=False)
+    return _reply("Opening Spotlight.", action="open_spotlight")
+
+
+def mission_control():
+    unsupported = _require_macos("Opening Mission Control")
+    if unsupported:
+        return unsupported
+    try:
+        _run(["osascript", "-e", 'tell application "System Events" to key code 126 using {control down}'])
+    except Exception as error:
+        return _reply(f"Could not open Mission Control: {error}", ok=False)
+    return _reply("Opening Mission Control.", action="mission_control")
+
+
+def open_launchpad():
+    unsupported = _require_macos("Opening Launchpad")
+    if unsupported:
+        return unsupported
+    try:
+        _run(["osascript", "-e", 'tell application "System Events" to key code 131'])
+    except Exception as error:
+        return _reply(f"Could not open Launchpad: {error}", ok=False)
+    return _reply("Opening Launchpad.", action="open_launchpad")
+
+
+def _dismiss_overlay(friendly_label, action_name):
+    """Spotlight/Mission Control/Launchpad are toggle overlays, not apps - there is
+    nothing for quit_app() to find, which is exactly what made "close launchpad"
+    fall through to app-name fuzzy matching and fail (confirmed live). Escape is
+    the universal dismiss key for all three."""
+    unsupported = _require_macos(f"Closing {friendly_label}")
+    if unsupported:
+        return unsupported
+    try:
+        _run(["osascript", "-e", f'tell application "System Events" to key code {_KEY_CODES["escape"]}'])
+    except Exception as error:
+        return _reply(f"Could not close {friendly_label}: {error}", ok=False)
+    return _reply(f"Closed {friendly_label}.", action=action_name)
+
+
+def close_launchpad():
+    return _dismiss_overlay("Launchpad", "close_launchpad")
+
+
+def close_spotlight():
+    return _dismiss_overlay("Spotlight", "close_spotlight")
+
+
+def close_mission_control():
+    return _dismiss_overlay("Mission Control", "close_mission_control")
+
+
+def hide_app():
+    unsupported = _require_macos("Hiding apps")
+    if unsupported:
+        return unsupported
+    if _is_astra_frontmost():
+        # Cmd+H here would hide Astra's own window, not whatever app the user means -
+        # same reasoning as close_window()'s frontmost guard.
+        return _reply(
+            "I cannot hide this app while Astra itself is the active window - "
+            "switch to the app first, then say it again.",
+            ok=False,
+        )
+    try:
+        _run(["osascript", "-e", 'tell application "System Events" to key code 4 using {command down}'])
+    except Exception as error:
+        return _reply(f"Could not hide the app: {error}", ok=False)
+    return _reply("Hid the current app.", action="hide_app")
+
+
+def hide_others():
+    unsupported = _require_macos("Hiding other apps")
+    if unsupported:
+        return unsupported
+    try:
+        _run(["osascript", "-e", 'tell application "System Events" to key code 4 using {command down, option down}'])
+    except Exception as error:
+        return _reply(f"Could not hide other apps: {error}", ok=False)
+    return _reply("Hid other apps.", action="hide_others")
+
+
+def switch_space(direction):
+    unsupported = _require_macos("Switching desktops")
+    if unsupported:
+        return unsupported
+    key_code = "124" if direction == "next" else "123"
+    try:
+        _run(["osascript", "-e", f'tell application "System Events" to key code {key_code} using {{control down}}'])
+    except Exception as error:
+        return _reply(f"Could not switch desktops: {error}", ok=False)
+    return _reply(f"Switched to the {direction} desktop.", action="switch_space")
+
+
+def new_finder_window():
+    unsupported = _require_macos("Opening Finder windows")
+    if unsupported:
+        return unsupported
+    try:
+        _run(["osascript", "-e", 'tell application "Finder" to make new Finder window'])
+        _run(["osascript", "-e", 'tell application "Finder" to activate'])
+    except Exception as error:
+        return _reply(f"Could not open a new Finder window: {error}", ok=False)
+    return _reply("Opened a new Finder window.", action="new_finder_window")
+
+
+def force_quit(app_key):
+    unsupported = _require_macos("Force quitting apps")
+    if unsupported:
+        return unsupported
+
+    normalized_key = (app_key or "").strip().lower()
+    app_name = MAC_APPS.get(normalized_key) or find_app(normalized_key)
+    if not app_name:
+        suggestions = search_apps(normalized_key)
+        if suggestions:
+            return _reply(
+                f"I could not find an app called '{app_key}'. Did you mean: {', '.join(suggestions)}?",
+                ok=False,
+            )
+        return _reply(f"I could not find an app called '{app_key}' installed on this Mac.", ok=False)
+
+    process_name = _match_running_process(app_name)
+    try:
+        _run(["killall", "-9", process_name])
+    except Exception as error:
+        return _reply(f"Could not force quit {app_name}: {error}", ok=False)
+    return _reply(f"Force quit {app_name}.", action="force_quit")
+
+
+def run_shortcut(name):
+    """Runs a pre-existing Shortcuts.app automation by name via the `shortcuts` CLI
+    (standard since macOS Monterey). There is no public API to author a shortcut's
+    contents from code - only to invoke one that already exists - which is why
+    Focus/Do Not Disturb toggling (unlike everything else in this file) requires the
+    user to have created the named shortcut themselves beforehand."""
+    unsupported = _require_macos("Running shortcuts")
+    if unsupported:
+        return unsupported
+    try:
+        _run(["shortcuts", "run", name])
+    except Exception as error:
+        _log(f"run_shortcut: failed to run {name!r}: {error!r}")
+        return _reply(f"Could not run the '{name}' shortcut: {error}", ok=False)
+    return _reply(f"Ran the '{name}' shortcut.", action="run_shortcut")
 
 
 def type_text(text):

@@ -37,6 +37,7 @@ KNOWN_INTENTS = {
     "status",
     "clear_chat",
     "volume",
+    "volume_status",
     "screenshot",
     "lock_screen",
     "sleep_display",
@@ -54,10 +55,13 @@ KNOWN_INTENTS = {
     "reminder_list",
     "reminder_cancel",
     "summarize_file",
+    "summarize_screen",
     "list_folder",
     "creator",
     "identity",
+    "activity_status",
     "wellbeing",
+    "listening_check",
     "send_email",
     "draft_email",
     "minimize_window",
@@ -66,9 +70,22 @@ KNOWN_INTENTS = {
     "close_window",
     "switch_app",
     "media_control",
+    "skip_ad",
     "type_text",
     "keyboard_action",
     "brightness",
+    "show_desktop",
+    "open_spotlight",
+    "close_spotlight",
+    "mission_control",
+    "close_mission_control",
+    "open_launchpad",
+    "close_launchpad",
+    "hide_app",
+    "hide_others",
+    "switch_space",
+    "new_finder_window",
+    "force_quit",
     "chat",
 }
 
@@ -77,22 +94,31 @@ SYSTEM_PROMPT = (
     "no markdown, no explanation. Keys exactly: intent, target, reminder_text, reminder_time, "
     "email_subject, email_body, confidence.\n"
     "intent: open_site, open_app, open_browser, open_file, open_folder, reveal_in_finder, reminder, reminder_list, "
-    "reminder_cancel, system, battery, time, date, greeting, help, status, clear_chat, volume, "
+    "reminder_cancel, system, battery, time, date, greeting, help, status, clear_chat, volume, volume_status, "
     "screenshot, lock_screen, sleep_display, power_action, empty_trash, quit_app, close_folder, "
     "open_settings_pane, note_add, note_list, note_clear, copy_last_reply, play_song, web_search, "
-    "summarize_file, list_folder, creator, identity, wellbeing, send_email, draft_email, "
+    "summarize_file, summarize_screen, list_folder, creator, identity, activity_status, wellbeing, listening_check, send_email, draft_email, "
     "minimize_window, maximize_window, exit_fullscreen, close_window, switch_app, media_control, "
-    "type_text, keyboard_action, brightness, chat.\n"
+    "skip_ad, type_text, keyboard_action, brightness, show_desktop, open_spotlight, close_spotlight, "
+    "mission_control, close_mission_control, open_launchpad, close_launchpad, hide_app, hide_others, "
+    "switch_space, new_finder_window, force_quit, chat.\n"
     "target (lowercase, or null): site/app/file/folder name for open_*; 0-100 or up/down/mute/unmute "
     "for volume; app name for quit_app; folder name for close_folder (null if the user did not name "
     "one, e.g. just \"close this folder\"); pane (wifi/bluetooth/sound/display/battery/general) for "
     "open_settings_pane; note text for note_add; search phrase for web_search; restart/shut down/"
     "log out for power_action; which reminder to cancel for reminder_cancel; file name to summarize "
-    "for summarize_file; folder name for list_folder; recipient name or email address for "
+    "for summarize_file; summarize_screen has no target (always null); folder name for list_folder; "
+    "recipient name or email address for "
     "send_email/draft_email; app name or null for minimize_window/maximize_window/exit_fullscreen "
-    "(null means whatever is currently frontmost); playpause/next/previous for media_control; the "
-    "exact text to type for type_text; enter/escape/tab/shift_tab/page_up/page_down for "
-    "keyboard_action; up/down for brightness.\n"
+    "(null means whatever is currently frontmost); play/pause/playpause/next/previous for "
+    "media_control; skip_ad has no target (always null); the exact text to type for type_text; "
+    "enter/escape/tab/shift_tab/page_up/page_down for keyboard_action; up/down for brightness; "
+    "next/previous for switch_space; app name for force_quit; show_desktop/open_spotlight/"
+    "close_spotlight/mission_control/close_mission_control/open_launchpad/close_launchpad/hide_app/"
+    "hide_others/new_finder_window all have no target (always null). close_spotlight/"
+    "close_mission_control/close_launchpad = dismissing that overlay (e.g. \"close launchpad\") - "
+    "these are NOT quit_app, since Spotlight/Mission Control/Launchpad are toggle overlays, not "
+    "apps to quit.\n"
     "reminder_text, reminder_time: only set for intent=reminder (a NEW reminder being created), "
     "else null. reminder_list is for viewing existing reminders, never set reminder_text/reminder_time "
     "for it.\n"
@@ -112,10 +138,23 @@ SYSTEM_PROMPT = (
     'status = ONLY Astra\'s own AI chat provider, e.g. "are you using openai or ollama", '
     '"ai status" - NEVER battery, disk, or any hardware question, even though the word '
     '"status" sounds similar to "battery status" - a battery question is always battery, '
-    "never status. open_browser = the user wants their default web browser opened, "
+    'never status. volume_status = ONLY asking what the CURRENT speaker/output volume '
+    'level is (e.g. "what is the volume percentage", "how loud is it", "current volume") - '
+    "this is never battery, even though both can be phrased as \"what is the X "
+    "percentage\" - volume is about sound loudness, battery is about charge remaining, "
+    "these are never the same question no matter how similarly worded. volume (not "
+    "volume_status) is for SETTING/adjusting volume (up/down/mute/a number), never for "
+    "asking what it currently is. open_browser = the user wants their default web browser opened, "
     'without naming a specific one (e.g. "open browser", "open my default browser") - '
     "target is null. If they name a specific browser (e.g. \"open chrome\", \"open "
     'safari"), that is open_app instead, not open_browser. '
+    'identity = asking what/who Astra IS (e.g. "who are you", "what are you", "what is your '
+    'name") - a one-time introduction question. activity_status = asking what Astra is '
+    'CURRENTLY DOING right now (e.g. "what are you doing", "what are you up to") - these '
+    'look similar ("what are you" vs "what are you doing") but are different questions: '
+    "identity answers who/what Astra is, activity_status answers what it is doing at this "
+    "moment - never classify an activity_status phrasing as identity just because it starts "
+    'with "what are you". '
     "power_action = restart/shutdown/logout ONLY, never sleep_display "
     "or lock_screen. close_folder = closing an already-open Finder folder window "
     '(e.g. "close the downloads folder", "close this folder window") - target is the folder\'s '
@@ -124,24 +163,50 @@ SYSTEM_PROMPT = (
     "showing a folder's contents. web_search = ONLY when the user explicitly asks to search/google/look something "
     'up in a browser (e.g. "search google for X", "look up X"). A general-knowledge question Astra '
     'can just answer directly (e.g. "what is the capital of France") is chat, NOT web_search. '
-    'play_song = the user wants music/a song played (e.g. "play a song", "play some music", '
-    '"put on a song for me"), whether or not they name a specific song yet - target is always '
-    "null for this (Astra asks for the song name as a separate follow-up turn, it is never "
-    "parsed out of this utterance). This is NOT media_control: media_control controls "
-    'whatever is ALREADY playing (e.g. "pause", "resume", "next track", "skip") - it never '
-    "opens anything new. play_song is for starting something new. minimize_window/"
+    'play_song = the user wants a NEW, unspecified song played (e.g. "play a song", "play '
+    'some music", "put on a song for me"), whether or not they name a specific song yet - '
+    "target is always null for this (Astra asks for the song name as a separate follow-up "
+    "turn, it is never parsed out of this utterance). This is NOT media_control: media_control "
+    'controls whatever is ALREADY playing (e.g. "pause", "resume", "next track", "play next '
+    'song", "play previous track") - it never opens anything new, even though phrases like '
+    '"play next song" start with the word "play". The presence of "next"/"previous"/"last" is '
+    "the deciding signal: with one of those, it is always media_control (target next/previous), "
+    "never play_song, regardless of the leading verb. play_song is only for starting something "
+    'brand new with no next/previous direction implied. The article matters too: "play A song"/'
+    '"play SOME music" (indefinite - nothing specific in mind yet) is play_song, but "play/resume '
+    'THE music"/"THE song"/"THE video" (definite - referring to something already known, e.g. a '
+    'paused video) is media_control target play - the user wants to continue what is already '
+    "there, not start something unrelated. skip_ad = specifically "
+    'skipping a video advertisement (e.g. "skip", "skip the ad", "click skip", "click on '
+    'skip") - this is NOT media_control\'s "next" target: skip_ad clicks a video player\'s '
+    "ad-skip button, it never advances to a different song/track. minimize_window/"
     "maximize_window/exit_fullscreen = window management, not quitting an app - this is NOT "
     'quit_app: "minimize photos" leaves Photos running, just hides its window, while "quit '
     'photos"/"close photos" ends the app entirely. close_window = closes only the frontmost '
     'window (e.g. "close this window") - distinct from close_folder (a Finder folder window '
-    "specifically) and quit_app (the whole application). type_text = the user is dictating "
+    "specifically) and quit_app (the whole application). show_desktop = hiding EVERY window at "
+    'once to reveal the desktop (e.g. "show desktop", "take me to the desktop", "minimize all '
+    'windows", "minimize all tabs") - target is always null. This is NOT minimize_window: '
+    "minimize_window always affects exactly one specific app (named, or the current frontmost "
+    "one), while show_desktop always affects everything at once with no single app in mind - "
+    'if the phrase says "all" or names no particular app, it is show_desktop. force_quit = '
+    "forcibly terminating an UNRESPONSIVE/frozen app with no chance to save its work (e.g. "
+    '"force quit photoshop", "force close this frozen app") - target is the app name. This is '
+    'NOT quit_app: quit_app ("quit photos", "close spotify") is the normal, graceful quit '
+    "already handled elsewhere - only use force_quit when the user explicitly says "
+    '"force quit"/"force close", or clearly describes the app as frozen/unresponsive/not '
+    "responding. type_text = the user is dictating "
     'literal text to be typed into whatever app/field currently has focus (e.g. "type hello '
     'world", "dictate this is a test") - target is the exact text, preserving their wording, '
     "never summarized or altered. keyboard_action = pressing a specific key "
     '(enter/escape/tab/shift+tab) or scrolling (page up/down), e.g. "press enter", "scroll '
     'down". '
     "summarize_file = the user wants the CONTENT/overview/gist of one specific file read and "
-    'summarized (e.g. "summarize report.pdf", "give me an overview of the notes file"). '
+    'summarized (e.g. "summarize report.pdf", "give me an overview of the notes file") - target '
+    'is always the named file. summarize_screen = the user wants to know what is CURRENTLY '
+    'VISIBLE on their screen right now (e.g. "what\'s on my screen", "summarize my screen", '
+    '"what am I looking at") - target is always null, this never names a file; if a file/document '
+    "is named, it is summarize_file instead, never summarize_screen. "
     "list_folder = the user wants to see what files/items EXIST inside a folder/directory "
     '(e.g. "what\'s in my downloads folder", "list files in Documents"). If the target sounds '
     "like a single document (has or implies a file extension, or is called \"file\"/\"document\"), "
@@ -157,6 +222,11 @@ SYSTEM_PROMPT = (
     'doing", "are you okay"). wellbeing is NOT identity: identity asks WHAT Astra is (its '
     'nature/name/purpose), wellbeing asks HOW it is feeling right now - small talk, not a '
     "request for a description of the assistant. "
+    'listening_check = the user is checking whether Astra is actively listening/paying '
+    'attention (e.g. "are you listening", "are you there", "can you hear me") - this is '
+    "NOT wellbeing, even though both start with \"are you\" - wellbeing asks how Astra "
+    "feels, listening_check asks whether it is currently hearing/paying attention. Never "
+    'classify "are you listening" as wellbeing. '
     "chat = conversational or anything unmatched. Never invent a target."
 )
 

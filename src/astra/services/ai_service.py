@@ -1,6 +1,8 @@
+import base64
 import json
 import os
 import threading
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -18,6 +20,33 @@ from ..config.settings import (
     OPENAI_MODEL,
     PLACEHOLDER_KEYS,
 )
+
+
+def _describe_ollama_http_error(error):
+    """Best-effort extraction of Ollama's actual error message from an HTTPError's
+    response body - Ollama sometimes double-encodes it as a JSON string nested inside
+    another JSON string (confirmed live, e.g. its "image input is not supported" error
+    for a non-vision model). Falls back to the raw body, then the exception's own
+    string form, rather than ever raising."""
+    try:
+        body = error.read().decode("utf-8", errors="ignore")
+    except Exception:
+        return str(error)
+
+    text = body
+    for _ in range(2):  # unwrap up to two levels of nested JSON-encoded error text
+        try:
+            parsed = json.loads(text)
+        except (ValueError, TypeError):
+            break
+        inner = parsed.get("error") if isinstance(parsed, dict) else None
+        if isinstance(inner, str):
+            text = inner
+            continue
+        if isinstance(inner, dict):
+            text = inner.get("message", text)
+        break
+    return text or str(error)
 
 
 class AIService:
@@ -152,7 +181,9 @@ class AIService:
             with urlopen(request, timeout=timeout) as response:
                 content = response.read().decode("utf-8")
                 result = json.loads(content) if content else {}
-        except (HTTPError, URLError, TimeoutError, ValueError) as error:
+        except HTTPError as error:
+            return self._reply(f"Ollama request failed: {_describe_ollama_http_error(error)}", ok=False)
+        except (URLError, TimeoutError, ValueError) as error:
             return self._reply(f"Ollama request failed: {error}", ok=False)
 
         answer = result.get("message", {}).get("content", "") or "I did not receive a text answer."
@@ -181,6 +212,42 @@ class AIService:
         ]
         if self.provider == "ollama":
             return self._call_ollama(messages, timeout=timeout)
+        return self._call_openai(messages)
+
+    def describe_image(self, image_path, prompt="Describe what's visible on this screen in a few clear, concise sentences."):
+        """One-off vision completion (same "don't pollute chat memory" reasoning as
+        complete()) - builds the provider-appropriate message shape for an image and
+        forwards it to the existing _call_ollama/_call_openai, which are generic
+        message forwarders with no assumption that content is a plain string."""
+        try:
+            image_bytes = Path(image_path).read_bytes()
+        except OSError as error:
+            return self._reply(f"Could not read the screenshot: {error}", ok=False)
+
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+
+        if self.provider == "ollama":
+            messages = [{"role": "user", "content": prompt, "images": [b64]}]
+            response = self._call_ollama(messages, timeout=90)
+            # Confirmed live: a non-vision model (e.g. deepseek-r1) fails this request
+            # with an unhelpful generic "HTTP Error 500" unless _call_ollama's error
+            # detail extraction surfaces Ollama's real message - give a clean,
+            # actionable message instead of whatever raw text made it through.
+            if not response["ok"] and "image" in response["message"].lower():
+                return self._reply(
+                    f"The current model ({self.get_model()}) does not support images. "
+                    "Switch to a vision-capable model and try again.",
+                    ok=False,
+                )
+            return response
+
+        messages = [{
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": prompt},
+                {"type": "input_image", "image_url": f"data:image/png;base64,{b64}"},
+            ],
+        }]
         return self._call_openai(messages)
 
     def ask_stream(self, user_message, chunk_callback):
